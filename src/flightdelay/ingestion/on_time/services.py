@@ -1,13 +1,13 @@
 import hashlib
 import logging
 
-from flightdelay.collection.transforms import (
-    flight_csv_frames,
-    prepare_flight_batches,
-)
 from flightdelay.ingestion.common.domain import (
     Downloader,
     NetworkOptions,
+)
+from flightdelay.ingestion.on_time.transforms import (
+    flight_csv_frames,
+    prepare_flight_batches,
 )
 from flightdelay.storage.domain import Partition
 from flightdelay.storage.errors import DataValidationError

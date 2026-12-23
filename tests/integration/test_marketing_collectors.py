@@ -9,8 +9,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from flightdelay.cli import Command, RunOptions, find_option_violation
-from flightdelay.collection.services import collect_flights
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
+from flightdelay.ingestion.on_time.services import collect_flights
 from flightdelay.storage.analytics import audit_store, create_views, open_analytics
 from flightdelay.storage.domain import Dataset, Partition
 from flightdelay.storage.schemas import flight_schemas, flight_source_schema

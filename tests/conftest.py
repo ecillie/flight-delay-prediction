@@ -8,8 +8,8 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from flightdelay.collection.transforms import prepare_flight_pair
 from flightdelay.ingestion.common.domain import RequestParams
+from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.schemas import WeatherResponse
 from flightdelay.ingestion.weather.transforms import prepare_weather_batches
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
