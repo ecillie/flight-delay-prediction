@@ -1156,3 +1156,33 @@ Read from the `rows` field of `record_json` in the `partitions` table of `data/m
 | weather_year | 2023 | 3153600 |
 | weather_year | 2024 | 3162240 |
 | weather_year | 2025 | 3153600 |
+
+## Check results
+
+Run from the repository root on 2026-12-23 at `7245589`, which differs from `ad6192a` only by this Markdown file, so these results measure the `ad6192a` code. Tools: uv 0.13.1, ruff 0.17.3, ty 0.0.95, Python 3.14.8.
+
+| Command | Exit status | Summary |
+| --- | ---: | --- |
+| `uv run ruff check` | 0 | `All checks passed!` |
+| `uv run ruff format --check` | 0 | `41 files already formatted` |
+| `uv run ty check` | 0 | `All checks passed!` |
+| `uv run pytest` | 4 | Failed while loading `tests/conftest.py`; no tests ran |
+
+Output of `uv run pytest`, with the repository path shortened to `<repo>`:
+
+```text
+ImportError while loading conftest '<repo>/tests/conftest.py'.
+tests/conftest.py:11: in <module>
+    from flightdelay.collection.domain import RequestParams
+E   ModuleNotFoundError: No module named 'flightdelay'
+```
+
+### Cause of the pytest failure
+
+The failure comes from the local virtual environment used for this run. The first line of `.venv/bin/pytest` names an interpreter in a `FlightDelayModel` checkout directory that no longer exists. `uv run pytest` therefore started a system-wide pytest 8.4.2 (Python 3.11), which cannot import the project, instead of the project's pytest 9.2.0. The environment was left unchanged.
+
+Running the project's pytest as a module avoids that launcher:
+
+| Command | Exit status | Summary |
+| --- | ---: | --- |
+| `uv run python -m pytest -q` | 0 | `59 passed in 17.12s` |
