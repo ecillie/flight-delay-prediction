@@ -6,11 +6,12 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
-from flightdelay.collection.schemas import WeatherResponse
-from flightdelay.collection.services import collect_flights, collect_weather
-from flightdelay.collection.transforms import prepare_weather_batches
+from flightdelay.collection.services import collect_flights
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import Downloader
+from flightdelay.ingestion.weather.schemas import WeatherResponse
+from flightdelay.ingestion.weather.services import collect_weather
+from flightdelay.ingestion.weather.transforms import prepare_weather_batches
 from flightdelay.storage.analytics import (
     committed_records,
     compact_weather,
