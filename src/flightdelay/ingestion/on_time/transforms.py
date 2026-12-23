@@ -5,7 +5,6 @@ from io import BytesIO
 import pandas as pd
 import pyarrow as pa
 
-from flightdelay.collection.schemas import WeatherResponse
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import DataValidationError
 from flightdelay.storage.policy import scheduled_hours
@@ -96,72 +95,3 @@ def prepare_flight_batches(
     for frame in frames:
         yield prepare_flight_pair(frame, partition, first_record)
         first_record += len(frame)
-
-
-def frame_pairs(
-    raw: pa.Table, cleaned: pa.Table, batch_rows: int
-) -> Generator[BatchPair]:
-    for start in range(0, raw.num_rows, batch_rows):
-        yield BatchPair(
-            raw=raw.slice(start, batch_rows), cleaned=cleaned.slice(start, batch_rows)
-        )
-
-
-def prepare_weather_batches(
-    payload: WeatherResponse,
-    partition: Partition,
-    latitude: float,
-    longitude: float,
-    batch_rows: int,
-) -> Generator[BatchPair]:
-    values = payload.hourly.model_dump(exclude={"time"})
-    if any(len(column) != len(payload.hourly.time) for column in values.values()):
-        raise DataValidationError(
-            dataset="weather", reason="hourly arrays have unequal lengths"
-        )
-    times = pd.to_datetime(pd.Series(payload.hourly.time))
-    if times.dt.tz is not None:
-        raise DataValidationError(
-            dataset="weather",
-            reason="expected local timestamps without timezone conversion",
-        )
-    frame = pd.DataFrame(values)
-    frame["airport_code"] = partition.airport
-    frame["latitude"] = latitude
-    frame["longitude"] = longitude
-    frame["weather_datetime"] = times.dt.strftime("%Y-%m-%d %H:%M:%S")
-    schemas = get_schemas(Dataset.WEATHER)
-    raw = pa.Table.from_pandas(frame, schema=schemas.raw, preserve_index=False)
-    frame["weather_date"] = times.dt.strftime("%Y-%m-%d")
-    frame["weather_hour"] = times.dt.hour
-    cleaned = pa.Table.from_pandas(frame, schema=schemas.cleaned, preserve_index=False)
-    yield from frame_pairs(raw, cleaned, batch_rows)
-
-
-def prepare_airport_pair(payload: bytes, codes: tuple[str, ...]) -> BatchPair:
-    names = {
-        "iata_code": "airport_code",
-        "icao_code": "icao_code",
-        "name": "airport_name",
-        "type": "type",
-        "latitude_deg": "latitude",
-        "longitude_deg": "longitude",
-        "elevation_ft": "elevation_ft",
-        "iso_country": "country",
-        "iso_region": "region",
-        "municipality": "municipality",
-        "scheduled_service": "scheduled_service",
-    }
-    frame = pd.read_csv(
-        BytesIO(payload), dtype={"iata_code": "string", "icao_code": "string"}
-    )
-    if not set(names).issubset(frame.columns):
-        raise DataValidationError(dataset="airports", reason="source columns missing")
-    frame["iata_code"] = frame["iata_code"].str.upper()
-    frame = frame.loc[frame["iata_code"].isin(codes), list(names)].rename(columns=names)
-    reference = pd.DataFrame({"airport_code": codes}).merge(
-        frame, on="airport_code", how="left", validate="one_to_one"
-    )
-    schema = get_schemas(Dataset.AIRPORTS).raw
-    table = pa.Table.from_pandas(reference, schema=schema, preserve_index=False)
-    return BatchPair(raw=table, cleaned=table)

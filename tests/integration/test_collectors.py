@@ -1,4 +1,3 @@
-import json
 from collections.abc import Generator
 from contextlib import closing
 from dataclasses import replace
@@ -6,14 +5,8 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
-from flightdelay.collection.domain import Downloader
-from flightdelay.collection.schemas import WeatherResponse
-from flightdelay.collection.services import (
-    collect_airports,
-    collect_flights,
-    collect_weather,
-)
-from flightdelay.collection.transforms import prepare_weather_batches
+from flightdelay.ingestion.weather.schemas import WeatherResponse
+from flightdelay.ingestion.weather.transforms import prepare_weather_batches
 from flightdelay.storage.analytics import (
     committed_records,
     compact_weather,
@@ -23,83 +16,6 @@ from flightdelay.storage.analytics import (
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import DataValidationError
 from flightdelay.storage.store import Store
-
-
-class TestCollectors:
-    @pytest.fixture
-    def collected_flights(
-        self, store: Store, bts_downloader: Downloader, flight_partition: Partition
-    ) -> Store:
-        collect_flights(store, bts_downloader, flight_partition)
-        return store
-
-    @pytest.fixture
-    def damaged_download(
-        self, collected_flights: Store, flight_partition: Partition
-    ) -> Store:
-        record = collected_flights.manifest.get(flight_partition)
-        assert record is not None
-        collected_flights.resolve(record.raw.relative_path).write_bytes(b"truncated")
-        return collected_flights
-
-    def test_download_write_and_rerun(
-        self,
-        collected_flights: Store,
-        invalid_downloader: Downloader,
-        flight_partition: Partition,
-    ) -> None:
-        record = collect_flights(
-            collected_flights, invalid_downloader, flight_partition
-        )
-        assert record.rows == 3
-        assert record.legacy_rows == 0
-        assert collected_flights.is_complete(flight_partition)
-
-    def test_airports_follow_committed_flights(
-        self, collected_flights: Store, airport_downloader: Downloader
-    ) -> None:
-        record = collect_airports(collected_flights, airport_downloader)
-        assert record.rows == 2
-
-    def test_rerun_repairs_truncated_new_download(
-        self,
-        damaged_download: Store,
-        bts_downloader: Downloader,
-        flight_partition: Partition,
-    ) -> None:
-        record = collect_flights(damaged_download, bts_downloader, flight_partition)
-        assert record.rows == 3
-        assert damaged_download.is_complete(flight_partition)
-        assert len(damaged_download.manifest.records(Dataset.FLIGHTS)) == 1
-
-    def test_weather_preserves_timezone_and_skips_completed(
-        self,
-        store: Store,
-        weather_downloader: Downloader,
-        invalid_downloader: Downloader,
-        weather_partition: Partition,
-    ) -> None:
-        record = collect_weather(
-            store, weather_downloader, weather_partition, 33.6, -84.4
-        )
-        repeat = collect_weather(
-            store, invalid_downloader, weather_partition, 33.6, -84.4
-        )
-        assert record == repeat
-        assert record.rows == 8760
-        assert record.expected_rows == 8760
-        assert json.loads(record.provenance_json)["timezone"] == "America/New_York"
-
-    def test_migrated_ids_are_not_overwritten_by_download(
-        self,
-        published_flights: Store,
-        invalid_downloader: Downloader,
-        flight_partition: Partition,
-    ) -> None:
-        with pytest.raises(DataValidationError, match="legacy IDs"):
-            collect_flights(
-                published_flights, invalid_downloader, flight_partition, force=True
-            )
 
 
 class TestWeatherValidation:
