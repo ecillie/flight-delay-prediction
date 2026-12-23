@@ -1,8 +1,14 @@
 import hashlib
+import json
 import logging
 from contextlib import closing
 
-from flightdelay.ingestion.airports.transforms import prepare_airport_pair
+import pyarrow as pa
+
+from flightdelay.ingestion.airports.transforms import (
+    append_airport_rows,
+    prepare_airport_pair,
+)
 from flightdelay.ingestion.common.domain import Downloader, NetworkOptions
 from flightdelay.storage.analytics import (
     committed_records,
@@ -36,7 +42,7 @@ def get_airport_codes(store: Store) -> tuple[str, ...]:
     return tuple(row[0] for row in rows)
 
 
-def get_stored_airport_codes(store: Store) -> frozenset[str]:
+def get_stored_airports(store: Store) -> pa.Table:
     with closing(open_analytics(store)) as connection:
         register_dataset(
             store,
@@ -45,8 +51,11 @@ def get_stored_airport_codes(store: Store) -> frozenset[str]:
             "airports",
             committed_records(store, Dataset.AIRPORTS),
         )
-        rows = connection.execute("SELECT airport_code FROM airports").fetchall()
-    return frozenset(row[0] for row in rows)
+        return connection.sql("SELECT * FROM airports").to_arrow_table()
+
+
+def get_stored_airport_codes(store: Store) -> frozenset[str]:
+    return frozenset(get_stored_airports(store).column("airport_code").to_pylist())
 
 
 def collect_airports(
@@ -60,23 +69,29 @@ def collect_airports(
     partition = Partition(dataset=Dataset.AIRPORTS)
     codes = get_airport_codes(store)
     prior = store.manifest.get(partition)
-    if prior is not None and not force and store.is_complete(partition):
-        if get_stored_airport_codes(store).issuperset(codes):
-            return prior
+    kept = None if force or not store.is_complete(partition) else prior
+    covered = frozenset() if kept is None else get_stored_airport_codes(store)
+    added = tuple(code for code in codes if code not in covered)
+    if kept is not None and len(added) == 0:
+        return kept
     payload = downloader.fetch(settings.airports_url)
-    logger.info("Preparing airport reference for %s codes", len(codes))
-    pair = prepare_airport_pair(payload, codes)
+    logger.info("Preparing airport reference for %s codes", len(added))
+    pair = prepare_airport_pair(payload, added)
+    provenance: dict[str, object] = {
+        "provider": "OurAirports",
+        "url": settings.airports_url,
+        "source_sha256": hashlib.sha256(payload).hexdigest(),
+        "airport_codes": added,
+    }
+    if kept is not None:
+        pair = append_airport_rows(get_stored_airports(store), pair)
+        provenance["prior"] = json.loads(kept.provenance_json)
     return store.publish(
         partition,
         (pair,),
         force=True,
-        expected_rows=len(codes),
-        provenance={
-            "provider": "OurAirports",
-            "url": settings.airports_url,
-            "source_sha256": hashlib.sha256(payload).hexdigest(),
-            "airport_codes": codes,
-        },
+        expected_rows=len(covered) + len(added),
+        provenance=provenance,
     )
 
 

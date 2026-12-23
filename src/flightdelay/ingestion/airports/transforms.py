@@ -41,3 +41,9 @@ def prepare_airport_pair(payload: bytes, codes: tuple[str, ...]) -> BatchPair:
     schema = get_schemas(Dataset.AIRPORTS).raw
     table = pa.Table.from_pandas(reference, schema=schema, preserve_index=False)
     return BatchPair(raw=table, cleaned=table)
+
+
+def append_airport_rows(stored: pa.Table, added: BatchPair) -> BatchPair:
+    kept = stored.cast(added.cleaned.schema)
+    table = pa.concat_tables([kept, added.cleaned]).combine_chunks()
+    return BatchPair(raw=table, cleaned=table)

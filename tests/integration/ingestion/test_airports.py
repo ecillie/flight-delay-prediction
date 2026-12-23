@@ -1,3 +1,5 @@
+import hashlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +70,24 @@ class TestCollectors:
             (pair,),
             provenance={"provider": "legacy"},
         )
+
+    @pytest.fixture
+    def outdated_record(
+        self, collected_flights: Store, airport_downloader: Downloader
+    ) -> PartitionRecord:
+        payload = airport_downloader.fetch("source").replace(b"Atlanta", b"Outdated")
+        pair = prepare_airport_pair(payload, ("ATL", "ORD"))
+        return collected_flights.publish(
+            Partition(dataset=Dataset.AIRPORTS),
+            (pair,),
+            provenance={"provider": "legacy"},
+        )
+
+    @pytest.fixture
+    def outdated_rows(
+        self, collected_flights: Store, outdated_record: PartitionRecord
+    ) -> dict[str, dict[str, object]]:
+        return read_airport_rows(collected_flights, outdated_record)
 
     @pytest.fixture
     def partial_downloader(self, airport_downloader: Downloader) -> RecordingDownloader:
@@ -168,3 +188,50 @@ class TestCollectors:
         assert set(read_airport_rows(collected_flights, record)) == {"ATL", "JFK"}
         assert collected_flights.is_complete(Partition(dataset=Dataset.AIRPORTS))
         assert len(downloader.urls) == 2
+
+    def test_new_codes_leave_stored_rows_unchanged(
+        self,
+        collected_flights: Store,
+        outdated_rows: dict[str, dict[str, object]],
+        downloader: RecordingDownloader,
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        rows = read_airport_rows(collected_flights, record)
+        assert set(rows) == {"ATL", "JFK", "ORD"}
+        assert {code: rows[code] for code in outdated_rows} == outdated_rows
+        assert rows["JFK"]["airport_name"] == "New York"
+
+    @pytest.mark.usefixtures("outdated_record")
+    def test_force_replaces_stored_rows(
+        self, collected_flights: Store, downloader: RecordingDownloader
+    ) -> None:
+        record = collect_airports(collected_flights, downloader, force=True)
+        rows = read_airport_rows(collected_flights, record)
+        assert {code: row["airport_name"] for code, row in rows.items()} == {
+            "ATL": "Atlanta",
+            "JFK": "New York",
+        }
+
+    @pytest.mark.usefixtures("outdated_record")
+    def test_added_codes_keep_prior_provenance(
+        self, collected_flights: Store, downloader: RecordingDownloader
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        assert json.loads(record.provenance_json) == {
+            "provider": "OurAirports",
+            "url": downloader.urls[0],
+            "source_sha256": hashlib.sha256(downloader.payload).hexdigest(),
+            "airport_codes": ["JFK"],
+            "prior": {"provider": "legacy"},
+        }
+
+    @pytest.mark.usefixtures("outdated_record")
+    def test_added_codes_count_matches_files(
+        self, collected_flights: Store, downloader: RecordingDownloader
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        assert [
+            pq.read_metadata(collected_flights.resolve(info.relative_path)).num_rows
+            for info in (record.raw, record.cleaned)
+        ] == [record.rows, record.rows]
+        assert record.rows == 3
