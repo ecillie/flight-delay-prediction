@@ -8,11 +8,10 @@ from pathlib import Path
 
 import requests
 
-from flightdelay.collection.services import (
+from flightdelay.collection.services import collect_flights, collect_weather
+from flightdelay.ingestion.airports.services import (
     airport_coordinates,
     collect_airports,
-    collect_flights,
-    collect_weather,
 )
 from flightdelay.ingestion.common.domain import (
     Downloader,
