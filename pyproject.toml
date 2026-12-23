@@ -3,6 +3,7 @@ name = "flightdelay-model"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
+    "databricks-sdk>=0.178.0",
     "duckdb>=2.0.0",
     "pandas>=3.1.0",
     "pyarrow>=26.0.0",
