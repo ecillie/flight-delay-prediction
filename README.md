@@ -49,10 +49,10 @@ the collection interface, not commands to run as part of setup. Airport and
 weather collection require committed Parquet flight/reference data first; they
 do not silently fall back to SQLite.
 
-Existing collection module paths also work with the new arguments, for example:
+The collection subcommands accept the same arguments, for example:
 
 ```sh
-uv run python -m src.data_collection.bts_flight_collection --year 2026 --month 1
+uv run flightdelay collect-flights --year 2026 --month 1
 ```
 
 ## Storage and safe reruns

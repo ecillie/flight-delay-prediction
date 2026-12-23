@@ -41,4 +41,4 @@ include = ["src/**/*.py", "tests/**/*.py"]
 select = ["E", "F", "I", "UP"]
 
 [tool.ty.src]
-include = ["src/flightdelay", "src/data_collection", "tests"]
+include = ["src/flightdelay", "tests"]
