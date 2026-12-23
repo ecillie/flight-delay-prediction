@@ -1,5 +1,4 @@
 import hashlib
-import json
 import logging
 from contextlib import closing
 
@@ -37,6 +36,19 @@ def get_airport_codes(store: Store) -> tuple[str, ...]:
     return tuple(row[0] for row in rows)
 
 
+def get_stored_airport_codes(store: Store) -> frozenset[str]:
+    with closing(open_analytics(store)) as connection:
+        register_dataset(
+            store,
+            connection,
+            Dataset.AIRPORTS,
+            "airports",
+            committed_records(store, Dataset.AIRPORTS),
+        )
+        rows = connection.execute("SELECT airport_code FROM airports").fetchall()
+    return frozenset(row[0] for row in rows)
+
+
 def collect_airports(
     store: Store,
     downloader: Downloader,
@@ -49,7 +61,7 @@ def collect_airports(
     codes = get_airport_codes(store)
     prior = store.manifest.get(partition)
     if prior is not None and not force and store.is_complete(partition):
-        if json.loads(prior.provenance_json).get("airport_codes") == list(codes):
+        if get_stored_airport_codes(store).issuperset(codes):
             return prior
     payload = downloader.fetch(settings.airports_url)
     logger.info("Preparing airport reference for %s codes", len(codes))

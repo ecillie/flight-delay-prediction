@@ -1,10 +1,42 @@
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pyarrow.parquet as pq
 import pytest
 
 from flightdelay.ingestion.airports.services import collect_airports
-from flightdelay.ingestion.common.domain import Downloader
+from flightdelay.ingestion.airports.transforms import prepare_airport_pair
+from flightdelay.ingestion.common.domain import Downloader, RequestParams
 from flightdelay.ingestion.on_time.services import collect_flights
-from flightdelay.storage.domain import Partition
+from flightdelay.storage.domain import Dataset, Partition
+from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import Store
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class RecordingDownloader:
+    payload: bytes
+    urls: list[str] = field(default_factory=list)
+
+    def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
+        self.urls.append(url)
+        return self.payload
+
+
+def read_airport_rows(
+    store: Store, record: PartitionRecord
+) -> dict[str, dict[str, object]]:
+    table = pq.read_table(store.resolve(record.cleaned.relative_path))
+    return {row["airport_code"]: row for row in table.to_pylist()}
+
+
+def delete_file(path: Path) -> None:
+    path.unlink()
+
+
+def truncate_file(path: Path) -> None:
+    path.write_bytes(b"damaged")
 
 
 class TestCollectors:
@@ -15,8 +47,124 @@ class TestCollectors:
         collect_flights(store, bts_downloader, flight_partition)
         return store
 
+    @pytest.fixture
+    def downloader(self, airport_downloader: Downloader) -> RecordingDownloader:
+        return RecordingDownloader(payload=airport_downloader.fetch("source"))
+
+    @pytest.fixture
+    def stored_codes(self, request: pytest.FixtureRequest) -> tuple[str, ...]:
+        return request.param
+
+    @pytest.fixture
+    def stored_record(
+        self,
+        collected_flights: Store,
+        airport_downloader: Downloader,
+        stored_codes: tuple[str, ...],
+    ) -> PartitionRecord:
+        pair = prepare_airport_pair(airport_downloader.fetch("source"), stored_codes)
+        return collected_flights.publish(
+            Partition(dataset=Dataset.AIRPORTS),
+            (pair,),
+            provenance={"provider": "legacy"},
+        )
+
+    @pytest.fixture
+    def partial_downloader(self, airport_downloader: Downloader) -> RecordingDownloader:
+        lines = airport_downloader.fetch("source").splitlines(keepends=True)
+        listed = b"".join(line for line in lines if not line.startswith(b"JFK,"))
+        return RecordingDownloader(payload=listed)
+
+    @pytest.fixture(
+        params=[
+            pytest.param(delete_file, id="missing"),
+            pytest.param(truncate_file, id="damaged"),
+        ]
+    )
+    def damage(self, request: pytest.FixtureRequest) -> Callable[[Path], None]:
+        return request.param
+
+    @pytest.fixture(params=["raw", "cleaned"])
+    def broken_partition(
+        self,
+        request: pytest.FixtureRequest,
+        collected_flights: Store,
+        downloader: RecordingDownloader,
+        damage: Callable[[Path], None],
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        info = getattr(record, request.param)
+        damage(collected_flights.resolve(info.relative_path))
+
     def test_airports_follow_committed_flights(
         self, collected_flights: Store, airport_downloader: Downloader
     ) -> None:
         record = collect_airports(collected_flights, airport_downloader)
         assert record.rows == 2
+
+    @pytest.mark.parametrize(
+        "stored_codes",
+        [
+            pytest.param(("ATL", "JFK"), id="exact"),
+            pytest.param(("ATL", "JFK", "ORD"), id="superset"),
+        ],
+        indirect=True,
+    )
+    def test_covering_rows_skip_download(
+        self,
+        collected_flights: Store,
+        stored_record: PartitionRecord,
+        downloader: RecordingDownloader,
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        assert record == stored_record
+        assert downloader.urls == []
+
+    @pytest.mark.parametrize("stored_codes", [("ATL", "JFK")], indirect=True)
+    def test_force_downloads_despite_covering_rows(
+        self,
+        collected_flights: Store,
+        stored_record: PartitionRecord,
+        downloader: RecordingDownloader,
+    ) -> None:
+        record = collect_airports(collected_flights, downloader, force=True)
+        assert record.generation != stored_record.generation
+        assert len(downloader.urls) == 1
+
+    @pytest.mark.parametrize("stored_codes", [("ATL",)], indirect=True)
+    @pytest.mark.usefixtures("stored_record")
+    def test_uncovered_code_downloads_once(
+        self, collected_flights: Store, downloader: RecordingDownloader
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        assert set(read_airport_rows(collected_flights, record)) == {"ATL", "JFK"}
+        assert len(downloader.urls) == 1
+
+    def test_unlisted_code_keeps_empty_row_and_warns(
+        self,
+        collected_flights: Store,
+        partial_downloader: RecordingDownloader,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        first = collect_airports(collected_flights, partial_downloader)
+        second = collect_airports(collected_flights, partial_downloader)
+        row = read_airport_rows(collected_flights, first)["JFK"]
+        assert {name for name, value in row.items() if value is not None} == {
+            "airport_code"
+        }
+        assert [
+            entry.getMessage()
+            for entry in caplog.records
+            if entry.levelname == "WARNING"
+        ] == ["Airport source does not list JFK"]
+        assert second == first
+        assert len(partial_downloader.urls) == 1
+
+    @pytest.mark.usefixtures("broken_partition")
+    def test_broken_partition_is_rebuilt(
+        self, collected_flights: Store, downloader: RecordingDownloader
+    ) -> None:
+        record = collect_airports(collected_flights, downloader)
+        assert set(read_airport_rows(collected_flights, record)) == {"ATL", "JFK"}
+        assert collected_flights.is_complete(Partition(dataset=Dataset.AIRPORTS))
+        assert len(downloader.urls) == 2
