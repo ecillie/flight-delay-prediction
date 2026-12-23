@@ -3,6 +3,7 @@
 Baseline for comparing later restructure work (issue #17, epic #29).
 
 - Commit: `ad6192a`
+- Tag: `pre-restructure` (annotated, local only, on commit `ad6192a`)
 - Date: 2026-12-23
 
 ## Data audit
