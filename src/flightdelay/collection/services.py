@@ -3,13 +3,17 @@ import json
 import logging
 from contextlib import closing
 
-from flightdelay.collection.domain import Downloader, NetworkOptions, RequestParams
 from flightdelay.collection.schemas import WeatherResponse
 from flightdelay.collection.transforms import (
     flight_csv_frames,
     prepare_airport_pair,
     prepare_flight_batches,
     prepare_weather_batches,
+)
+from flightdelay.ingestion.common.domain import (
+    Downloader,
+    NetworkOptions,
+    RequestParams,
 )
 from flightdelay.storage.analytics import (
     committed_records,

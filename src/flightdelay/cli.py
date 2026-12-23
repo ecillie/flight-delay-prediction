@@ -8,12 +8,16 @@ from pathlib import Path
 
 import requests
 
-from flightdelay.collection.domain import Downloader, HttpDownloader, NetworkOptions
 from flightdelay.collection.services import (
     airport_coordinates,
     collect_airports,
     collect_flights,
     collect_weather,
+)
+from flightdelay.ingestion.common.domain import (
+    Downloader,
+    HttpDownloader,
+    NetworkOptions,
 )
 from flightdelay.storage.analytics import audit_store, compact_weather
 from flightdelay.storage.domain import Dataset, Partition, StorageOptions

@@ -8,12 +8,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from flightdelay.collection.domain import Downloader
 from flightdelay.collection.schemas import WeatherResponse
 from flightdelay.collection.transforms import (
     prepare_airport_pair,
     prepare_weather_batches,
 )
+from flightdelay.ingestion.common.domain import Downloader
 from flightdelay.migration.domain import MigrationOptions
 from flightdelay.migration.errors import (
     MigrationConflictError,

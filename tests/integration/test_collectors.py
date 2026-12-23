@@ -6,7 +6,6 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
-from flightdelay.collection.domain import Downloader
 from flightdelay.collection.schemas import WeatherResponse
 from flightdelay.collection.services import (
     collect_airports,
@@ -14,6 +13,7 @@ from flightdelay.collection.services import (
     collect_weather,
 )
 from flightdelay.collection.transforms import prepare_weather_batches
+from flightdelay.ingestion.common.domain import Downloader
 from flightdelay.storage.analytics import (
     committed_records,
     compact_weather,

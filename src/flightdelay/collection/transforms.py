@@ -6,6 +6,7 @@ import pandas as pd
 import pyarrow as pa
 
 from flightdelay.collection.schemas import WeatherResponse
+from flightdelay.ingestion.common.transforms import frame_pairs
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import DataValidationError
 from flightdelay.storage.policy import scheduled_hours
@@ -96,15 +97,6 @@ def prepare_flight_batches(
     for frame in frames:
         yield prepare_flight_pair(frame, partition, first_record)
         first_record += len(frame)
-
-
-def frame_pairs(
-    raw: pa.Table, cleaned: pa.Table, batch_rows: int
-) -> Generator[BatchPair]:
-    for start in range(0, raw.num_rows, batch_rows):
-        yield BatchPair(
-            raw=raw.slice(start, batch_rows), cleaned=cleaned.slice(start, batch_rows)
-        )
 
 
 def prepare_weather_batches(

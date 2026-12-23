@@ -17,9 +17,10 @@ import pandas.testing as pdt
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from flightdelay.collection.domain import RequestParams
 from flightdelay.collection.services import collect_flights
-from flightdelay.collection.transforms import frame_pairs, prepare_flight_pair
+from flightdelay.collection.transforms import prepare_flight_pair
+from flightdelay.ingestion.common.domain import RequestParams
+from flightdelay.ingestion.common.transforms import frame_pairs
 from flightdelay.storage.analytics import (
     audit_store,
     compact_weather,

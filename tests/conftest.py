@@ -8,12 +8,12 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from flightdelay.collection.domain import RequestParams
 from flightdelay.collection.schemas import WeatherResponse
 from flightdelay.collection.transforms import (
     prepare_flight_pair,
     prepare_weather_batches,
 )
+from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
 from flightdelay.storage.schemas import flight_source_schema
 from flightdelay.storage.store import Store, create_store
