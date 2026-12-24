@@ -1,7 +1,9 @@
 from collections.abc import Generator
+from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from flightdelay.ingestion.common.transforms import frame_pairs
 from flightdelay.ingestion.weather.schemas import WeatherResponse
@@ -39,3 +41,19 @@ def prepare_weather_batches(
     frame["weather_hour"] = times.dt.hour
     cleaned = pa.Table.from_pandas(frame, schema=schemas.cleaned, preserve_index=False)
     yield from frame_pairs(raw, cleaned, batch_rows)
+
+
+def read_stored_batches(
+    raw_path: Path, cleaned_path: Path, batch_rows: int
+) -> Generator[BatchPair]:
+    with pq.ParquetFile(raw_path) as raw, pq.ParquetFile(cleaned_path) as cleaned:
+        batches = zip(
+            raw.iter_batches(batch_size=batch_rows),
+            cleaned.iter_batches(batch_size=batch_rows),
+            strict=True,
+        )
+        for raw_batch, cleaned_batch in batches:
+            yield BatchPair(
+                raw=pa.Table.from_batches([raw_batch]),
+                cleaned=pa.Table.from_batches([cleaned_batch]),
+            )
