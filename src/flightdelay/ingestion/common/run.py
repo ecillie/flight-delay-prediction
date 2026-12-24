@@ -54,12 +54,12 @@ class RunRange:
 
     @property
     def weather_years(self) -> tuple[int, ...]:
-        after_last = min(self.end.year + 1, self.current_year)
+        after_last = min(self.end.year, self.current_year) + 1
         return tuple(range(self.start.year, after_last))
 
     @property
     def skipped_years(self) -> tuple[int, ...]:
-        first = max(self.start.year, self.current_year)
+        first = max(self.start.year, self.current_year + 1)
         return tuple(range(first, self.end.year + 1))
 
 

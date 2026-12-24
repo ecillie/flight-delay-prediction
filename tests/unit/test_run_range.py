@@ -105,14 +105,15 @@ class TestWeatherYears:
     @pytest.mark.parametrize(
         ("start", "end", "years", "skipped"),
         [
-            pytest.param(None, None, (2023, 2024, 2025), (2026,), id="default"),
+            pytest.param(None, None, (2023, 2024, 2025, 2026), (), id="default"),
             pytest.param("2024-06", "2024-07", (2024,), (), id="within-one-year"),
             pytest.param("2024-12", "2025-01", (2024, 2025), (), id="touches-two"),
-            pytest.param("2026-01", "2026-02", (), (2026,), id="current-only"),
-            pytest.param("2025-01", "2027-01", (2025,), (2026, 2027), id="future"),
+            pytest.param("2026-01", "2026-02", (2026,), (), id="current-only"),
+            pytest.param("2025-01", "2027-01", (2025, 2026), (2027,), id="future"),
+            pytest.param("2027-01", "2028-01", (), (2027, 2028), id="only-future"),
         ],
     )
-    def test_ended_and_skipped_years(
+    def test_collected_and_skipped_years(
         self,
         start: str | None,
         end: str | None,
