@@ -20,8 +20,8 @@ Collect an explicit batch, followed by its reference and weather data:
 ```sh
 uv run flightdelay collect-flights --year 2026 --month 1
 uv run flightdelay collect-airports
-uv run flightdelay collect-weather --year 2026 --airport ATL
-uv run flightdelay compact-weather --year 2026
+uv run flightdelay collect-weather --year 2025 --airport ATL
+uv run flightdelay compact-weather --year 2025
 uv run flightdelay audit
 ```
 
