@@ -25,12 +25,20 @@ uv run flightdelay compact-weather --year 2025
 uv run flightdelay audit
 ```
 
-`collect-flights` downloads BTS marketing-carrier data for January 2018 onward,
-including marketing, operating, and code-share carrier fields. Earlier months
-use reporting-carrier data. Both use the existing `flights` storage, manifest,
-and `raw_ontime_flights` SQL view. The existing `flights.json` defines both source
+`collect-flights` downloads two BTS files for January 2018 onward. The
+reporting-carrier file supplies the rows. The marketing-carrier file supplies the
+marketing, operating, and code-share carrier fields. Rows are matched across the
+two files on flight date, origin, destination, scheduled departure, operating
+carrier, and flight number. Earlier months use the reporting-carrier file only.
+Collection still uses the existing `flights` storage, manifest, and
+`raw_ontime_flights` SQL view. The existing `flights.json` defines both source
 schemas. Fields absent from a source are null; reporting-carrier fields are not
 inferred from marketing or operating carrier codes.
+
+A month is rejected, with nothing published, if the marketing file cannot be
+downloaded or read, if a match key is duplicated in it, or if more than 1% of
+rows are unmatched. Otherwise, unmatched rows are kept with empty marketing
+columns, and the unmatched count is recorded in the manifest.
 
 Completed historical batches are still skipped and retain their IDs. This change
 applies to future downloads; it does not backfill marketing fields into existing
