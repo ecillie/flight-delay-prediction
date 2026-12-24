@@ -140,18 +140,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Collect and validate partitioned Parquet datasets"
     )
-    parser.add_argument("command", type=Command, choices=list(Command))
-    parser.add_argument("--root", type=Path, default=StorageOptions().root)
-    parser.add_argument("--year", type=int)
-    parser.add_argument("--month", type=int)
-    parser.add_argument("--airport")
-    parser.add_argument("--force", action="store_true")
+    commands = parser.add_subparsers(dest="command", required=True)
+    parsers = {command: commands.add_parser(command) for command in Command}
+    for command_parser in parsers.values():
+        command_parser.add_argument("--root", type=Path, default=StorageOptions().root)
+    for command in (Command.FLIGHTS, Command.WEATHER, Command.COMPACT):
+        parsers[command].add_argument("--year", type=int)
+    parsers[Command.FLIGHTS].add_argument("--month", type=int)
+    parsers[Command.WEATHER].add_argument("--airport")
+    for command in (
+        Command.FLIGHTS,
+        Command.AIRPORTS,
+        Command.WEATHER,
+        Command.COMPACT,
+    ):
+        parsers[command].add_argument("--force", action="store_true")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    options = RunOptions(**vars(parser.parse_args(argv)))
+    arguments = vars(parser.parse_args(argv))
+    arguments["command"] = Command(arguments["command"])
+    options = RunOptions(**arguments)
     if error := find_option_violation(options):
         parser.error(str(error))
     logging.basicConfig(level=logging.INFO)
