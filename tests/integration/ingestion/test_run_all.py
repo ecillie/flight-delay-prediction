@@ -23,18 +23,27 @@ LABELS = (
     "weather/2023/JFK",
     "weather_year/2023",
 )
-REQUEST_ORDER = [Source.FLIGHTS, Source.AIRPORTS, Source.WEATHER, Source.WEATHER]
+REQUEST_ORDER = [
+    Source.FLIGHTS,
+    Source.FLIGHTS,
+    Source.AIRPORTS,
+    Source.WEATHER,
+    Source.WEATHER,
+]
 JANUARY_ARGUMENTS = ["--from", "2023-01", "--until", "2023-01"]
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class SourceDownloader:
+    flights: Downloader
     payloads: dict[Source, bytes]
     requested: list[Source] = field(default_factory=list)
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
         source = find_source(url)
         self.requested.append(source)
+        if source == Source.FLIGHTS:
+            return self.flights.fetch(url)
         return self.payloads[source]
 
 
@@ -57,11 +66,11 @@ def downloader(
     weather_downloader: Downloader,
 ) -> SourceDownloader:
     return SourceDownloader(
+        flights=bts_downloader,
         payloads={
-            Source.FLIGHTS: bts_downloader.fetch("source"),
             Source.AIRPORTS: airport_downloader.fetch("source"),
             Source.WEATHER: weather_downloader.fetch("source"),
-        }
+        },
     )
 
 
