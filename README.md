@@ -22,6 +22,7 @@ uv run flightdelay collect-flights --year 2026 --month 1
 uv run flightdelay collect-airports
 uv run flightdelay collect-weather --year 2025 --airport ATL
 uv run flightdelay compact-weather --year 2025
+uv run flightdelay ingest
 uv run flightdelay audit
 ```
 
@@ -52,7 +53,7 @@ including rate limits, stop the command; rerun later to resume. Requests have a
 bounded timeout and do not wait indefinitely on rate limits. Use `--root PATH`
 for a separate dataset.
 
-`uv run python -m flightdelay.ingestion.run_all` collects the current year's
+`uv run flightdelay ingest` collects the current year's
 weather through the last day of the latest stored flight month, and skips the
 current year when no flight month is stored for it. Later runs extend that
 partial year by fetching only the new days; a changed UTC offset refetches it
@@ -65,7 +66,8 @@ the collection interface, not commands to run as part of setup. Airport and
 weather collection require committed Parquet flight/reference data first; they
 do not silently fall back to SQLite.
 
-The collection subcommands accept the same arguments, for example:
+Each collection command accepts only its own options, given after the command
+name; see `uv run flightdelay COMMAND --help`. For example:
 
 ```sh
 uv run flightdelay collect-flights --year 2026 --month 1

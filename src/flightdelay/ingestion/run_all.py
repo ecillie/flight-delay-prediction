@@ -119,21 +119,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Collect every missing flight, airport and weather partition"
     )
+    add_command_arguments(parser)
+    return parser
+
+
+def add_command_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--source", type=Source, choices=list(Source))
     parser.add_argument("--root", type=Path, default=StorageOptions().root)
     parser.add_argument("--from", dest="start", metavar="YYYY-MM")
     parser.add_argument("--until", dest="end", metavar="YYYY-MM")
-    return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     command = CommandOptions(**vars(parser.parse_args(argv)))
+    logging.basicConfig(level=logging.INFO)
     try:
-        run_range = create_run_range(command.start, command.end, date.today())
+        return run_ingestion(command)
     except RunRangeError as error:
         parser.error(str(error))
-    logging.basicConfig(level=logging.INFO)
+
+
+def run_ingestion(command: CommandOptions) -> int:
+    run_range = create_run_range(command.start, command.end, date.today())
     store = create_store(StorageOptions(root=command.root))
     with requests.Session() as session:
         downloader = HttpDownloader(session=session, options=NetworkOptions())
