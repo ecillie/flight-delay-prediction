@@ -20,8 +20,8 @@ Collect an explicit batch, followed by its reference and weather data:
 ```sh
 uv run flightdelay collect-flights --year 2026 --month 1
 uv run flightdelay collect-airports
-uv run flightdelay collect-weather --year 2026 --airport ATL
-uv run flightdelay compact-weather --year 2026
+uv run flightdelay collect-weather --year 2025 --airport ATL
+uv run flightdelay compact-weather --year 2025
 uv run flightdelay audit
 ```
 
@@ -38,9 +38,17 @@ batches. `--force` can replace a downloaded batch, but migrated legacy-ID batche
 remain protected from replacement.
 
 Omit `--airport` to collect a year for every airport with coordinates. Each
-completed airport/year is skipped on restart. HTTP errors, including rate limits,
-stop the command; rerun later to resume. Requests have a bounded timeout and do
-not wait indefinitely on rate limits. Use `--root PATH` for a separate dataset.
+completed airport/year is skipped on restart. `collect-weather` collects only
+full years that have ended; a year still in progress is refused. HTTP errors,
+including rate limits, stop the command; rerun later to resume. Requests have a
+bounded timeout and do not wait indefinitely on rate limits. Use `--root PATH`
+for a separate dataset.
+
+`uv run python -m flightdelay.ingestion.run_all` collects the current year's
+weather through the last day of the latest stored flight month, and skips the
+current year when no flight month is stored for it. Later runs extend that
+partial year by fetching only the new days; a changed UTC offset refetches it
+from January 1. Ended years are completed through December 31.
 
 If restoring the original 2023–2025 SQLite snapshot, use the historical converter; do not
 redownload it to populate Parquet. Conversion preserves the original sample IDs,
@@ -80,8 +88,9 @@ behavior on the original flight date.
 Writers validate both layers, read their values back, fsync files and directories,
 then commit their paths together. A single publisher lock excludes competing
 writes. A batch is complete only when its manifest entry and file metadata agree.
-Every weather airport/year must contain the exact distinct local hourly grid,
-including 8,784 hours in leap years.
+Every weather airport/year must contain the exact distinct local hourly grid
+for its period. A year that has ended holds every hour, including 8,784 hours in
+leap years. A year not yet over may hold only January 1 through a past end date.
 
 Reruns skip completed batches. `--force` publishes a replacement generation
 without appending duplicate rows. Old files remain to protect existing readers;

@@ -111,6 +111,7 @@ class Collection:
             self.downloader,
             run_range.weather_years,
             run_range.skipped_years,
+            current_year=run_range.current_year,
         )
 
 

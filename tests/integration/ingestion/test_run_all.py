@@ -165,6 +165,39 @@ class TestCollection:
         assert downloader.requested == []
 
 
+class TestCurrentYear:
+    @pytest.fixture
+    def january_downloader(
+        self, downloader: SourceDownloader, weather_body: dict[str, object]
+    ) -> SourceDownloader:
+        hourly = weather_body["hourly"]
+        assert isinstance(hourly, dict)
+        january_hours = {name: column[:744] for name, column in hourly.items()}
+        payload = json.dumps(weather_body | {"hourly": january_hours}).encode()
+        return replace(
+            downloader, payloads=downloader.payloads | {Source.WEATHER: payload}
+        )
+
+    @pytest.fixture
+    def current_options(self) -> CollectionOptions:
+        run_range = create_run_range("2023-01", "2023-01", date(2023, 3, 15))
+        return CollectionOptions(run_range=run_range)
+
+    def test_collects_current_year_once(
+        self,
+        store: Store,
+        january_downloader: SourceDownloader,
+        current_options: CollectionOptions,
+    ) -> None:
+        collection = Collection(store=store, downloader=january_downloader)
+        first = collection.run(current_options)
+        january_downloader.requested.clear()
+        second = collection.run(current_options)
+        assert first == RunReport(collected=LABELS)
+        assert second == RunReport(already_complete=LABELS)
+        assert january_downloader.requested == []
+
+
 class TestMain:
     @pytest.fixture(autouse=True)
     def offline(self, monkeypatch: pytest.MonkeyPatch) -> None:

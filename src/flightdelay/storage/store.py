@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Generator, Iterable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -22,7 +23,11 @@ from flightdelay.storage.manifest import ManifestPort, initialize_manifest
 from flightdelay.storage.policy import (
     ValidationProgress,
     expected_weather_rows,
+    find_end_date_violation,
     find_partition_violation,
+    find_unfinished_period_violation,
+    record_covers_period,
+    required_weather_rows,
     validate_pair,
 )
 from flightdelay.storage.schemas import (
@@ -53,13 +58,18 @@ class Store:
             raise IntegrityError(path=path, reason="manifest path escapes storage root")
         return path
 
-    def is_complete(self, partition: Partition) -> bool:
+    def is_complete(self, partition: Partition, through: date | None = None) -> bool:
         if error := find_partition_violation(partition):
             raise error
+        if partition.dataset == Dataset.WEATHER:
+            if error := find_end_date_violation(partition.year_value, through):
+                raise error
         record = self.manifest.get(partition)
         if record is None:
             return False
-        return record_is_current(self, record)
+        return record_covers_period(partition, record, through) and record_is_current(
+            self, record
+        )
 
     def publish(
         self,
@@ -69,14 +79,30 @@ class Store:
         provenance: dict[str, object],
         expected_rows: int | None = None,
         force: bool = False,
+        through: date | None = None,
+        today: date | None = None,
     ) -> PartitionRecord:
         if error := find_partition_violation(partition):
             raise error
+        if partition.dataset == Dataset.WEATHER:
+            year = partition.year_value
+            current_day = date.today() if today is None else today
+            if error := find_end_date_violation(year, through):
+                raise error
+            if error := find_unfinished_period_violation(year, through, current_day):
+                raise error
         with writer_lock(self.options):
             current = self.manifest.get(partition)
-            if current is not None and not force and record_is_current(self, current):
+            if (
+                current is not None
+                and not force
+                and record_covers_period(partition, current, through)
+                and record_is_current(self, current)
+            ):
                 return current
-            return publish_locked(self, partition, pairs, provenance, expected_rows)
+            return publish_locked(
+                self, partition, pairs, provenance, expected_rows, through
+            )
 
 
 def create_store(options: StorageOptions | None = None) -> Store:
@@ -156,7 +182,7 @@ def write_stage(
     partition: Partition,
     pairs: Iterable[BatchPair],
     stage: Path,
-    expected_rows: int | None,
+    required_rows: int | None,
 ) -> ValidationProgress:
     schemas = get_schemas(partition.dataset)
     fingerprints: dict[str, list[bytes]] = {"raw": [], "cleaned": []}
@@ -186,9 +212,7 @@ def write_stage(
                 fingerprints[layer].append(table_fingerprint(table))
     if progress.rows == 0:
         raise DataValidationError(dataset=partition.dataset, reason="empty partition")
-    if partition.dataset == Dataset.WEATHER:
-        expected_rows = expected_weather_rows(partition.year_value)
-    if expected_rows is not None and progress.rows != expected_rows:
+    if required_rows is not None and progress.rows != required_rows:
         raise DataValidationError(
             dataset=partition.dataset, reason="incomplete partition"
         )
@@ -233,16 +257,19 @@ def publish_locked(
     pairs: Iterable[BatchPair],
     provenance: dict[str, object],
     expected_rows: int | None,
+    through: date | None = None,
 ) -> PartitionRecord:
+    required_rows = expected_rows
     if partition.dataset == Dataset.WEATHER:
         expected_rows = expected_weather_rows(partition.year_value)
+        required_rows = required_weather_rows(partition.year_value, through)
     generation = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(
         dir=store.options.root.joinpath(".staging")
     ) as temporary:
         stage = Path(temporary)
         check_stage_capacity(store.options, stage)
-        progress = write_stage(store, partition, pairs, stage, expected_rows)
+        progress = write_stage(store, partition, pairs, stage, required_rows)
         raw = publish_file(store, partition, stage, "raw", generation)
         cleaned = publish_file(store, partition, stage, "cleaned", generation)
         record = PartitionRecord(
