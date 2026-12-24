@@ -1,0 +1,148 @@
+"""Collect flights, airports and weather in order, fetching only what is missing."""
+
+import argparse
+import json
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from enum import IntEnum, StrEnum, auto
+from functools import reduce
+from pathlib import Path
+
+import requests
+
+from flightdelay.ingestion.airports.services import collect_airports
+from flightdelay.ingestion.common.domain import (
+    Downloader,
+    HttpDownloader,
+    NetworkOptions,
+)
+from flightdelay.ingestion.common.run import (
+    Failure,
+    RunRange,
+    RunRangeError,
+    RunReport,
+    create_run_range,
+    format_label,
+)
+from flightdelay.ingestion.on_time.backfill import collect_missing_flights
+from flightdelay.ingestion.weather.backfill import collect_missing_weather
+from flightdelay.storage.domain import Dataset, Partition, StorageOptions
+from flightdelay.storage.store import Store, create_store
+
+logger = logging.getLogger(__name__)
+
+
+class Source(StrEnum):
+    FLIGHTS = auto()
+    AIRPORTS = auto()
+    WEATHER = auto()
+
+    @property
+    def label(self) -> str:
+        if self == Source.AIRPORTS:
+            return format_label(Partition(dataset=Dataset.AIRPORTS))
+        return self.value
+
+
+class ExitCode(IntEnum):
+    SUCCESS = 0
+    FAILURE = 1
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class CommandOptions:
+    root: Path = StorageOptions().root
+    source: Source | None = None
+    start: str | None = None
+    end: str | None = None
+
+    @property
+    def sources(self) -> tuple[Source, ...]:
+        if self.source is None:
+            return tuple(Source)
+        return (self.source,)
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class CollectionOptions:
+    run_range: RunRange
+    sources: tuple[Source, ...] = tuple(Source)
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class Collection:
+    store: Store
+    downloader: Downloader
+
+    def run(self, options: CollectionOptions) -> RunReport:
+        reports = (
+            self.collect_source(source, options.run_range) for source in options.sources
+        )
+        return reduce(RunReport.combine, reports, RunReport())
+
+    def collect_source(self, source: Source, run_range: RunRange) -> RunReport:
+        handlers = {
+            Source.FLIGHTS: self.flights,
+            Source.AIRPORTS: self.airports,
+            Source.WEATHER: self.weather,
+        }
+        try:
+            return handlers[source](run_range)
+        except Exception as error:
+            logger.exception("Failed to collect %s", source.label)
+            reason = f"{type(error).__name__}: {error}"
+            return RunReport(failed=(Failure(label=source.label, reason=reason),))
+
+    def flights(self, run_range: RunRange) -> RunReport:
+        return collect_missing_flights(self.store, self.downloader, run_range.months)
+
+    def airports(self, run_range: RunRange) -> RunReport:
+        prior = self.store.manifest.get(Partition(dataset=Dataset.AIRPORTS))
+        record = collect_airports(self.store, self.downloader)
+        if prior is not None and prior.generation == record.generation:
+            return RunReport(already_complete=(Source.AIRPORTS.label,))
+        return RunReport(collected=(Source.AIRPORTS.label,))
+
+    def weather(self, run_range: RunRange) -> RunReport:
+        return collect_missing_weather(
+            self.store,
+            self.downloader,
+            run_range.weather_years,
+            run_range.skipped_years,
+        )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Collect every missing flight, airport and weather partition"
+    )
+    parser.add_argument("--source", type=Source, choices=list(Source))
+    parser.add_argument("--root", type=Path, default=StorageOptions().root)
+    parser.add_argument("--from", dest="start", metavar="YYYY-MM")
+    parser.add_argument("--until", dest="end", metavar="YYYY-MM")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    command = CommandOptions(**vars(parser.parse_args(argv)))
+    try:
+        run_range = create_run_range(command.start, command.end, date.today())
+    except RunRangeError as error:
+        parser.error(str(error))
+    logging.basicConfig(level=logging.INFO)
+    store = create_store(StorageOptions(root=command.root))
+    with requests.Session() as session:
+        downloader = HttpDownloader(session=session, options=NetworkOptions())
+        collection = Collection(store=store, downloader=downloader)
+        report = collection.run(
+            CollectionOptions(run_range=run_range, sources=command.sources)
+        )
+    print(json.dumps(report.as_dict, indent=2))
+    return ExitCode.FAILURE if report.has_failures else ExitCode.SUCCESS
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
