@@ -1,5 +1,6 @@
 import zipfile
 from collections.abc import Generator, Iterable
+from dataclasses import dataclass
 from io import BytesIO
 
 import pandas as pd
@@ -42,13 +43,108 @@ def flight_csv_frames(payload: bytes, batch_rows: int) -> Generator[pd.DataFrame
                 yield frame
 
 
+@dataclass(slots=True, kw_only=True, frozen=True)
+class JoinOptions:
+    max_unmatched_share: float = 0.01
+    reporting_keys: tuple[str, ...] = (
+        "FlightDate",
+        "Origin",
+        "Dest",
+        "CRSDepTime",
+        "Reporting_Airline",
+        "Flight_Number_Reporting_Airline",
+    )
+    marketing_keys: tuple[str, ...] = (
+        "FlightDate",
+        "Origin",
+        "Dest",
+        "CRSDepTime",
+        "Operating_Airline",
+        "Flight_Number_Operating_Airline",
+    )
+
+
+@dataclass(slots=True, kw_only=True)
+class MarketingJoin:
+    lookup: pd.DataFrame
+    options: JoinOptions
+    unmatched_rows: int = 0
+    total_rows: int = 0
+
+    def join_frames(self, frames: Iterable[pd.DataFrame]) -> Generator[pd.DataFrame]:
+        self.unmatched_rows = 0
+        self.total_rows = 0
+        for frame in frames:
+            yield self.join_frame(frame)
+        if self.unmatched_rows > self.total_rows * self.options.max_unmatched_share:
+            raise DataValidationError(
+                dataset="flights",
+                reason=(
+                    f"{self.unmatched_rows} of {self.total_rows} rows "
+                    "have no marketing match, above the limit of "
+                    f"{self.options.max_unmatched_share:.2%}"
+                ),
+            )
+
+    def join_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
+        names = list(self.options.reporting_keys)
+        if not set(names) <= set(frame.columns):
+            raise DataValidationError(
+                dataset="flights", reason="reporting file lacks match columns"
+            )
+        keys = pd.MultiIndex.from_frame(frame[names])
+        self.unmatched_rows += int((~keys.isin(self.lookup.index)).sum())
+        self.total_rows += len(frame)
+        copied = self.lookup.reindex(keys).set_axis(frame.index)
+        return pd.concat([frame, copied], axis=1)
+
+
+def read_marketing_join(
+    frames: Iterable[pd.DataFrame], *, options: JoinOptions | None = None
+) -> MarketingJoin:
+    settings = options if options is not None else JoinOptions()
+    reporting = set(flight_source_schema().names)
+    copied = [
+        name
+        for name in flight_source_schema(marketing=True).names
+        if name not in reporting
+    ]
+    keys = list(settings.marketing_keys)
+    held = list(dict.fromkeys([*keys, *copied]))
+    parts = []
+    for frame in frames:
+        if not set(held) <= set(frame.columns):
+            raise DataValidationError(
+                dataset="flights", reason="marketing file lacks required columns"
+            )
+        parts.append(frame[held])
+    if not parts:
+        raise DataValidationError(dataset="flights", reason="marketing file is empty")
+    month = pd.concat(parts, ignore_index=True)
+    lookup = month[copied].set_axis(pd.MultiIndex.from_frame(month[keys]))
+    if not lookup.index.is_unique:
+        raise DataValidationError(
+            dataset="flights", reason="marketing file has a duplicated match key"
+        )
+    return MarketingJoin(lookup=lookup, options=settings)
+
+
+def find_frame_schema(frame: pd.DataFrame) -> pa.Schema:
+    if "Marketing_Airline_Network" not in frame:
+        return flight_source_schema()
+    marketing = flight_source_schema(marketing=True)
+    if "Reporting_Airline" not in frame:
+        return marketing
+    return pa.unify_schemas([flight_source_schema(), marketing])
+
+
 def prepare_flight_pair(
     frame: pd.DataFrame,
     partition: Partition,
     first_record: int,
     legacy_ids: pa.Array | None = None,
 ) -> BatchPair:
-    schema = flight_source_schema(marketing="Marketing_Airline_Network" in frame)
+    schema = find_frame_schema(frame)
     if set(frame.columns) != set(schema.names):
         raise DataValidationError(
             dataset="flights", reason="source columns differ from schema"

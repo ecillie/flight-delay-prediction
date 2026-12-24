@@ -20,7 +20,11 @@ import pyarrow.parquet as pq
 from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.common.transforms import frame_pairs
 from flightdelay.ingestion.on_time.services import collect_flights
-from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
+from flightdelay.ingestion.on_time.transforms import (
+    JoinOptions,
+    flight_csv_frames,
+    prepare_flight_pair,
+)
 from flightdelay.storage.analytics import (
     audit_store,
     compact_weather,
@@ -51,10 +55,29 @@ class VerificationOptions:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class RecordedDownload:
-    payload: bytes
+    reporting: bytes
+    marketing: bytes
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
-        return self.payload
+        return self.marketing if "Marketing_Carrier" in url else self.reporting
+
+
+def create_marketing_payload(reporting: bytes) -> bytes:
+    options = JoinOptions()
+    month = pd.concat(
+        flight_csv_frames(reporting, StorageOptions().batch_rows), ignore_index=True
+    )
+    renames = dict(zip(options.reporting_keys, options.marketing_keys, strict=True))
+    marketing = (
+        month[list(options.reporting_keys)]
+        .rename(columns=renames)
+        .drop_duplicates()
+        .reindex(columns=flight_source_schema(marketing=True).names)
+    )
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("flights.csv", marketing.to_csv(index=False))
+    return output.getvalue()
 
 
 def model_query(
@@ -117,10 +140,13 @@ def sqlite_pipeline(payload: bytes, path: Path) -> tuple[float, pd.DataFrame]:
 
 def parquet_pipeline(payload: bytes, root: Path) -> tuple[float, pd.DataFrame]:
     store = create_store(StorageOptions(root=root))
+    download = RecordedDownload(
+        reporting=payload, marketing=create_marketing_payload(payload)
+    )
     started = time.perf_counter()
     collect_flights(
         store,
-        RecordedDownload(payload=payload),
+        download,
         Partition(dataset=Dataset.FLIGHTS, year=2023, month=1),
     )
     with closing(open_analytics(store)) as connection:

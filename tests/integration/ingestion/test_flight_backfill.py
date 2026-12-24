@@ -20,19 +20,32 @@ LABELS = ("flights/2023-01", "flights/2023-02", "flights/2023-03")
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
+class MonthArchives:
+    reporting: bytes
+    marketing: bytes
+
+
+type Outcome = MonthArchives | bytes | BaseException
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
 class MonthlyDownloader:
-    outcomes: dict[Month, bytes | BaseException]
+    outcomes: dict[Month, Outcome]
     requested: list[Month] = field(default_factory=list)
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
         match = re.search(r"_([0-9]{4})_([0-9]{1,2})\.zip$", url)
         assert match is not None
         month = Month(year=int(match[1]), month=int(match[2]))
-        self.requested.append(month)
+        marketing = "Marketing_Carrier" in url
+        if marketing:
+            self.requested.append(month)
         outcome = self.outcomes[month]
         if isinstance(outcome, BaseException):
             raise outcome
-        return outcome
+        if isinstance(outcome, bytes):
+            return outcome
+        return outcome.marketing if marketing else outcome.reporting
 
 
 def create_archive(frame: pd.DataFrame, month: Month) -> bytes:
@@ -50,12 +63,20 @@ def create_http_error(status: int) -> requests.HTTPError:
 
 
 @pytest.fixture
-def archives(marketing_frame: pd.DataFrame) -> dict[Month, bytes | BaseException]:
-    return {month: create_archive(marketing_frame, month) for month in QUARTER}
+def archives(
+    reporting_flight_frame: pd.DataFrame, marketing_frame: pd.DataFrame
+) -> dict[Month, Outcome]:
+    return {
+        month: MonthArchives(
+            reporting=create_archive(reporting_flight_frame, month),
+            marketing=create_archive(marketing_frame, month),
+        )
+        for month in QUARTER
+    }
 
 
 @pytest.fixture
-def downloader(archives: dict[Month, bytes | BaseException]) -> MonthlyDownloader:
+def downloader(archives: dict[Month, Outcome]) -> MonthlyDownloader:
     return MonthlyDownloader(outcomes=archives)
 
 
@@ -68,9 +89,7 @@ class TestCollectMissingFlights:
         assert downloader.requested == list(QUARTER)
 
     @pytest.fixture
-    def stored_february(
-        self, store: Store, archives: dict[Month, bytes | BaseException]
-    ) -> Store:
+    def stored_february(self, store: Store, archives: dict[Month, Outcome]) -> Store:
         collect_missing_flights(
             store, MonthlyDownloader(outcomes=archives), (FEBRUARY,)
         )
@@ -117,7 +136,7 @@ class TestCollectMissingFlights:
         self,
         store: Store,
         downloader: MonthlyDownloader,
-        outcome: bytes | BaseException,
+        outcome: Outcome,
         reason: str,
     ) -> None:
         failing = replace(

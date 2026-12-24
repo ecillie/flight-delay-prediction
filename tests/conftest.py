@@ -25,6 +25,22 @@ class PayloadDownloader:
         return self.payload
 
 
+@dataclass(slots=True, kw_only=True, frozen=True)
+class FlightDownloader:
+    reporting: bytes
+    marketing: bytes
+
+    def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
+        return self.marketing if "Marketing_Carrier" in url else self.reporting
+
+
+def zip_flights(frame: pd.DataFrame) -> bytes:
+    stream = BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("flights.csv", frame.to_csv(index=False))
+    return stream.getvalue()
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> Store:
     return create_store(
@@ -82,17 +98,28 @@ def marketing_frame(flight_frame: pd.DataFrame) -> pd.DataFrame:
     frame = flight_frame.reindex(columns=flight_source_schema(marketing=True).names)
     frame["Marketing_Airline_Network"] = ["DL", "AA", "UA"]
     frame["Operating_Airline"] = ["9E", "OH", "OO"]
+    frame["Flight_Number_Operating_Airline"] = [11, 22, 33]
     frame["DOT_ID_Marketing_Airline"] = [19790, 19805, 19977]
     frame["Flight_Number_Marketing_Airline"] = [123, 456, 789]
     return frame
 
 
 @pytest.fixture
-def bts_downloader(marketing_frame: pd.DataFrame) -> PayloadDownloader:
-    stream = BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("flights.csv", marketing_frame.to_csv(index=False))
-    return PayloadDownloader(payload=stream.getvalue())
+def reporting_flight_frame(flight_frame: pd.DataFrame) -> pd.DataFrame:
+    frame = flight_frame.copy()
+    frame["Reporting_Airline"] = ["9E", "OH", "OO"]
+    frame["Flight_Number_Reporting_Airline"] = [11, 22, 33]
+    return frame
+
+
+@pytest.fixture
+def bts_downloader(
+    reporting_flight_frame: pd.DataFrame, marketing_frame: pd.DataFrame
+) -> FlightDownloader:
+    return FlightDownloader(
+        reporting=zip_flights(reporting_flight_frame),
+        marketing=zip_flights(marketing_frame),
+    )
 
 
 @pytest.fixture
