@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import date
 
 import pandas as pd
 import pytest
@@ -14,7 +15,8 @@ from flightdelay.storage.analytics import (
     open_analytics,
 )
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
-from flightdelay.storage.errors import DataValidationError
+from flightdelay.storage.errors import DataValidationError, PartitionError
+from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import Store
 
 
@@ -76,6 +78,159 @@ class TestWeatherValidation:
         with pytest.raises(DataValidationError):
             store.publish(weather_partition, invalid_pairs, provenance={})
         assert not store.is_complete(weather_partition)
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class WeatherPublisher:
+    store: Store
+    partition: Partition
+    body: dict[str, object]
+
+    def publish(
+        self, through: date | None, *, hours: int, today: date = date(2024, 6, 1)
+    ) -> PartitionRecord:
+        hourly = WeatherResponse.model_validate(self.body).hourly.model_dump()
+        payload = WeatherResponse.model_validate(
+            {"hourly": {name: column[:hours] for name, column in hourly.items()}}
+        )
+        pairs = prepare_weather_batches(
+            payload, self.partition, 33.6, -84.4, self.store.options.batch_rows
+        )
+        return self.store.publish(
+            self.partition,
+            pairs,
+            provenance={},
+            through=through,
+            today=today,
+        )
+
+
+class TestPartialWeather:
+    march_end = date(2023, 3, 31)
+    april_end = date(2023, 4, 30)
+    march_hours = 2160
+    april_hours = 2880
+    year_hours = 8760
+
+    @pytest.fixture
+    def publisher(
+        self,
+        store: Store,
+        weather_partition: Partition,
+        weather_body: dict[str, object],
+    ) -> WeatherPublisher:
+        return WeatherPublisher(
+            store=store, partition=weather_partition, body=weather_body
+        )
+
+    @pytest.fixture
+    def through_march(self, publisher: WeatherPublisher) -> PartitionRecord:
+        return publisher.publish(self.march_end, hours=self.march_hours)
+
+    @pytest.fixture
+    def full_year(self, publisher: WeatherPublisher) -> PartitionRecord:
+        return publisher.publish(None, hours=self.year_hours)
+
+    def test_stores_hours_through_past_date(
+        self, publisher: WeatherPublisher, through_march: PartitionRecord
+    ) -> None:
+        store, partition = publisher.store, publisher.partition
+        assert through_march.rows == self.march_hours
+        assert through_march.expected_rows == self.year_hours
+        assert store.is_complete(partition, self.march_end)
+        assert not store.is_complete(partition, date(2023, 4, 1))
+        assert not store.is_complete(partition)
+
+    @pytest.mark.parametrize(
+        ("through", "hours", "today"),
+        [
+            pytest.param(march_end, march_hours, march_end, id="ends-today"),
+            pytest.param(march_end, march_hours, date(2023, 3, 1), id="ends-later"),
+            pytest.param(None, year_hours, date(2023, 12, 31), id="year-unfinished"),
+        ],
+    )
+    def test_refuses_end_date_not_in_past(
+        self,
+        publisher: WeatherPublisher,
+        through: date | None,
+        hours: int,
+        today: date,
+    ) -> None:
+        with pytest.raises(DataValidationError):
+            publisher.publish(through, hours=hours, today=today)
+        assert publisher.store.manifest.get(publisher.partition) is None
+
+    @pytest.fixture
+    def current_year(self) -> Partition:
+        return Partition(dataset=Dataset.WEATHER, year=date.today().year, airport="ATL")
+
+    def test_default_today_refuses_current_date(
+        self, store: Store, current_year: Partition
+    ) -> None:
+        with pytest.raises(DataValidationError):
+            store.publish(current_year, (), provenance={}, through=date.today())
+        assert store.manifest.get(current_year) is None
+
+    @pytest.mark.parametrize(
+        ("through", "hours"),
+        [
+            pytest.param(march_end, march_hours - 1, id="missing-hour"),
+            pytest.param(march_end, march_hours + 1, id="extra-hour"),
+            pytest.param(None, march_hours, id="no-end-date"),
+        ],
+    )
+    def test_refuses_hours_not_matching_period(
+        self, publisher: WeatherPublisher, through: date | None, hours: int
+    ) -> None:
+        with pytest.raises(DataValidationError):
+            publisher.publish(through, hours=hours)
+        assert publisher.store.manifest.get(publisher.partition) is None
+
+    @pytest.mark.parametrize(
+        "through",
+        [
+            pytest.param(date(2022, 12, 31), id="earlier-year"),
+            pytest.param(date(2024, 1, 1), id="later-year"),
+        ],
+    )
+    def test_refuses_end_date_outside_year(
+        self, publisher: WeatherPublisher, through: date
+    ) -> None:
+        with pytest.raises(PartitionError):
+            publisher.publish(through, hours=self.march_hours)
+        with pytest.raises(PartitionError):
+            publisher.store.is_complete(publisher.partition, through)
+
+    def test_longer_period_replaces_shorter(
+        self, publisher: WeatherPublisher, through_march: PartitionRecord
+    ) -> None:
+        extended = publisher.publish(self.april_end, hours=self.april_hours)
+        assert extended.rows == self.april_hours
+        assert extended.generation != through_march.generation
+        assert publisher.store.manifest.get(publisher.partition) == extended
+
+    @pytest.mark.parametrize(
+        ("through", "hours"),
+        [
+            pytest.param(march_end, march_hours, id="same-period"),
+            pytest.param(date(2023, 1, 31), 744, id="shorter-period"),
+        ],
+    )
+    def test_covered_period_changes_nothing(
+        self,
+        publisher: WeatherPublisher,
+        through_march: PartitionRecord,
+        through: date,
+        hours: int,
+    ) -> None:
+        assert publisher.publish(through, hours=hours) == through_march
+
+    def test_full_year_stays_complete(
+        self, publisher: WeatherPublisher, full_year: PartitionRecord
+    ) -> None:
+        assert full_year.rows == full_year.expected_rows == self.year_hours
+        assert publisher.store.is_complete(publisher.partition)
+        assert publisher.store.is_complete(publisher.partition, self.march_end)
 
 
 class TestWeatherCompaction:

@@ -1,13 +1,14 @@
 import calendar
 import re
 from dataclasses import dataclass
+from datetime import date
 from itertools import pairwise
 
 import pandas as pd
 
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import DataValidationError, PartitionError
-from flightdelay.storage.schemas import get_schemas
+from flightdelay.storage.schemas import PartitionRecord, get_schemas
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -57,6 +58,37 @@ def find_partition_violation(partition: Partition) -> PartitionError | None:
 
 def expected_weather_rows(year: int) -> int:
     return 24 * (365 + calendar.isleap(year))
+
+
+def required_weather_rows(year: int, through: date | None) -> int:
+    if through is None:
+        return expected_weather_rows(year)
+    return 24 * ((through - date(year, 1, 1)).days + 1)
+
+
+def find_end_date_violation(year: int, through: date | None) -> PartitionError | None:
+    if through is None or through.year == year:
+        return None
+    return PartitionError(
+        partition=through.isoformat(), reason="end date outside partition year"
+    )
+
+
+def find_unfinished_period_violation(
+    year: int, through: date | None, today: date
+) -> DataValidationError | None:
+    end = date(year, 12, 31) if through is None else through
+    if end < today:
+        return None
+    return DataValidationError(dataset="weather", reason="end date is not in the past")
+
+
+def record_covers_period(
+    partition: Partition, record: PartitionRecord, through: date | None
+) -> bool:
+    if partition.dataset != Dataset.WEATHER:
+        return True
+    return record.rows >= required_weather_rows(partition.year_value, through)
 
 
 def scheduled_hours(times: pd.Series) -> pd.Series:
