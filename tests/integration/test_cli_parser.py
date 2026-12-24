@@ -11,6 +11,7 @@ COMMAND_FLAGS = {
     Command.WEATHER: ("--root", "--year", "--airport", "--force"),
     Command.COMPACT: ("--root", "--year", "--force"),
     Command.AUDIT: ("--root",),
+    Command.INGEST: ("--source", "--root", "--from", "--until"),
 }
 FLAG_ARGUMENTS = {
     "--root": ("--root", "elsewhere"),
@@ -18,7 +19,11 @@ FLAG_ARGUMENTS = {
     "--month": ("--month", "1"),
     "--airport": ("--airport", "ATL"),
     "--force": ("--force",),
+    "--source": ("--source", "weather"),
+    "--from": ("--from", "2023-01"),
+    "--until": ("--until", "2023-01"),
 }
+FLAG_NAMES = {"--from": "start", "--until": "end"}
 
 
 class TestCommandHelp:
@@ -50,7 +55,7 @@ class TestCommandOptions:
         parsed = build_parser().parse_args([command, *FLAG_ARGUMENTS[flag]])
         defaults = build_parser().parse_args([command])
         assert parsed.command == command
-        name = flag.removeprefix("--")
+        name = FLAG_NAMES.get(flag, flag.removeprefix("--"))
         assert vars(parsed)[name] != vars(defaults)[name]
 
     @pytest.mark.parametrize(

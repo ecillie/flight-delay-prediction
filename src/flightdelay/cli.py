@@ -3,7 +3,7 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import IntEnum, StrEnum
+from enum import StrEnum
 from pathlib import Path
 
 import requests
@@ -17,7 +17,14 @@ from flightdelay.ingestion.common.domain import (
     HttpDownloader,
     NetworkOptions,
 )
+from flightdelay.ingestion.common.run import RunRangeError
 from flightdelay.ingestion.on_time.services import collect_flights
+from flightdelay.ingestion.run_all import (
+    CommandOptions,
+    ExitCode,
+    add_command_arguments,
+    run_ingestion,
+)
 from flightdelay.ingestion.weather.services import collect_weather
 from flightdelay.storage.analytics import audit_store, compact_weather
 from flightdelay.storage.domain import Dataset, Partition, StorageOptions
@@ -32,10 +39,7 @@ class Command(StrEnum):
     WEATHER = "collect-weather"
     COMPACT = "compact-weather"
     AUDIT = "audit"
-
-
-class ExitCode(IntEnum):
-    SUCCESS = 0
+    INGEST = "ingest"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -142,8 +146,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     parsers = {command: commands.add_parser(command) for command in Command}
-    for command_parser in parsers.values():
-        command_parser.add_argument("--root", type=Path, default=StorageOptions().root)
+    add_command_arguments(parsers[Command.INGEST])
+    for command in (
+        Command.FLIGHTS,
+        Command.AIRPORTS,
+        Command.WEATHER,
+        Command.COMPACT,
+        Command.AUDIT,
+    ):
+        parsers[command].add_argument(
+            "--root", type=Path, default=StorageOptions().root
+        )
     for command in (Command.FLIGHTS, Command.WEATHER, Command.COMPACT):
         parsers[command].add_argument("--year", type=int)
     parsers[Command.FLIGHTS].add_argument("--month", type=int)
@@ -161,8 +174,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     arguments = vars(parser.parse_args(argv))
-    arguments["command"] = Command(arguments["command"])
-    options = RunOptions(**arguments)
+    command = Command(arguments.pop("command"))
+    if command == Command.INGEST:
+        logging.basicConfig(level=logging.INFO)
+        try:
+            return run_ingestion(CommandOptions(**arguments))
+        except RunRangeError as error:
+            parser.error(str(error))
+    options = RunOptions(command=command, **arguments)
     if error := find_option_violation(options):
         parser.error(str(error))
     logging.basicConfig(level=logging.INFO)
