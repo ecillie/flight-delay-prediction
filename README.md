@@ -234,6 +234,31 @@ lacks, that is the month to save.
 The report has a `state` part with `restore` and `save`. Run
 `uv run flightdelay audit` to check every restored file against its checksum.
 
+### Monthly run
+
+`.github/workflows/gather.yml` runs `flightdelay ingest` on the 20th of each
+month, and whenever it is started by hand:
+
+```sh
+gh workflow run gather.yml
+```
+
+It needs three repository secrets:
+
+- `DATABRICKS_HOST`: the workspace URL, without a trailing slash.
+- `DATABRICKS_TOKEN`: a personal access token for that workspace.
+- `DATABRICKS_PIPELINE_JOB_ID`: the numeric id of the job.
+
+Set each with `gh secret set NAME`, which prompts for the value. A run with a
+missing secret fails before collecting anything. Make the first copy of the
+state, described above, before the first run.
+
+Only one run is active at a time, and a new one waits for it. A failed run shows
+as failed in the Actions tab and can be rerun there: it restores the saved state
+and collects what is still missing. The repository is public, so its run logs
+are too. GitHub turns off schedules in a public repository after 60 days without
+activity; turn the workflow on again in the Actions tab.
+
 ## Verification
 
 ```sh
