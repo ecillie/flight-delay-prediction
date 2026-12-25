@@ -31,12 +31,14 @@ jobs:
       - name: Gather, upload and start the Databricks job
         env:
           DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
           DATABRICKS_PIPELINE_JOB_ID: ${{ secrets.DATABRICKS_PIPELINE_JOB_ID }}
         run: |
           # Without these, ingest skips the upload or the job and still succeeds.
           missing=0
-          for name in DATABRICKS_HOST DATABRICKS_TOKEN DATABRICKS_PIPELINE_JOB_ID; do
+          for name in DATABRICKS_HOST DATABRICKS_CLIENT_ID DATABRICKS_CLIENT_SECRET \
+            DATABRICKS_PIPELINE_JOB_ID; do
             if [ -z "${!name}" ]; then
               echo "::error::Repository secret $name is not set"
               missing=1
