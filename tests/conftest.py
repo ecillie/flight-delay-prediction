@@ -1,4 +1,5 @@
 import json
+import os
 import zipfile
 from dataclasses import dataclass
 from io import BytesIO
@@ -7,6 +8,8 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pytest
+from databricks.sdk import WorkspaceClient
+from databricks.sdk.config import Config
 
 from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
@@ -39,6 +42,21 @@ def zip_flights(frame: pd.DataFrame) -> bytes:
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("flights.csv", frame.to_csv(index=False))
     return stream.getvalue()
+
+
+def refuse_databricks_client(*args: object, **kwargs: object) -> None:
+    pytest.fail("a test tried to open a real Databricks client; inject a fake")
+
+
+@pytest.fixture(autouse=True)
+def isolate_databricks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    for name in [name for name in os.environ if name.startswith("DATABRICKS_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.setattr(WorkspaceClient, "__init__", refuse_databricks_client)
+    monkeypatch.setattr(Config, "__init__", refuse_databricks_client)
 
 
 @pytest.fixture
