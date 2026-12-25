@@ -1,4 +1,4 @@
-"""Collect what is missing, then upload the store and start the Databricks job."""
+"""Restore the state, collect what is missing, then save, upload and start the job."""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import requests
 
-from flightdelay.databricks.delivery import deliver_store
+from flightdelay.databricks.delivery import deliver_store, open_state
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import (
     Downloader,
@@ -59,6 +59,7 @@ class CommandOptions:
     source: Source | None = None
     start: str | None = None
     end: str | None = None
+    first_copy: bool = False
 
     @property
     def sources(self) -> tuple[Source, ...]:
@@ -130,6 +131,11 @@ def add_command_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--root", type=Path, default=StorageOptions().root)
     parser.add_argument("--from", dest="start", metavar="YYYY-MM")
     parser.add_argument("--until", dest="end", metavar="YYYY-MM")
+    parser.add_argument(
+        "--first-copy",
+        action="store_true",
+        help="save the local store as the first stored state",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -142,17 +148,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
 
 
-def run_ingestion(command: CommandOptions) -> int:
-    run_range = create_run_range(command.start, command.end, date.today())
-    store = create_store(StorageOptions(root=command.root))
+def collect_sources(
+    store: Store, run_range: RunRange, sources: tuple[Source, ...]
+) -> RunReport:
     with requests.Session() as session:
         downloader = HttpDownloader(session=session, options=NetworkOptions())
         collection = Collection(store=store, downloader=downloader)
-        report = collection.run(
-            CollectionOptions(run_range=run_range, sources=command.sources)
-        )
-    delivery = deliver_store(store, os.environ, collection_failed=report.has_failures)
-    print(json.dumps(report.as_dict | {"databricks": delivery.as_dict}, indent=2))
+        return collection.run(CollectionOptions(run_range=run_range, sources=sources))
+
+
+def run_ingestion(command: CommandOptions) -> int:
+    run_range = create_run_range(command.start, command.end, date.today())
+    store = create_store(StorageOptions(root=command.root))
+    restoration = open_state(store, os.environ, first_copy=command.first_copy)
+    report = (
+        RunReport()
+        if restoration.stopped
+        else collect_sources(store, run_range, command.sources)
+    )
+    delivery = deliver_store(
+        store, os.environ, restoration, collection_failed=report.has_failures
+    )
+    print(json.dumps(report.as_dict | delivery.as_dict, indent=2))
     failed = report.has_failures or delivery.has_failures
     return ExitCode.FAILURE if failed else ExitCode.SUCCESS
 

@@ -23,6 +23,7 @@ from databricks.sdk.service.jobs import (
 )
 
 from flightdelay.cli import build_parser, main
+from flightdelay.databricks.state import StateOptions
 from flightdelay.ingestion import run_all
 from flightdelay.ingestion.common.domain import Downloader
 from flightdelay.ingestion.run_all import CommandOptions, Source
@@ -45,6 +46,8 @@ NOTEBOOKS = (
     "03_gold_feature_engineering",
 )
 STORE_FILES = 3
+FIRST_STATE = f"{StateOptions().manifests_path}/00000001.json"
+EMPTY_STATE = b'{"schema_version": 1, "records": []}'
 UPLOAD_OFF = "neither DATABRICKS_HOST nor DATABRICKS_CONFIG_PROFILE is set"
 NO_JOB_ID = "DATABRICKS_PIPELINE_JOB_ID is not set"
 
@@ -106,10 +109,27 @@ class CommandLine:
         return self.run(run_all.main, [], [*JANUARY_ARGUMENTS, *options])
 
 
+def seed_sizes() -> dict[str, int]:
+    return {FIRST_STATE: len(EMPTY_STATE)}
+
+
+def seed_contents() -> dict[str, bytes]:
+    return {FIRST_STATE: EMPTY_STATE}
+
+
 @dataclass(slots=True, kw_only=True)
 class FakeFiles:
-    sizes: dict[str, int] = field(default_factory=dict)
+    sizes: dict[str, int] = field(default_factory=seed_sizes)
+    contents: dict[str, bytes] = field(default_factory=seed_contents)
     upload_error: Exception | None = None
+
+    @property
+    def raw_paths(self) -> list[str]:
+        state = f"{StateOptions().root}/"
+        return [path for path in self.sizes if not path.startswith(state)]
+
+    def download_to(self, file_path: str, destination: str) -> None:
+        Path(destination).write_bytes(self.contents[file_path])
 
     def list_directory_contents(self, directory_path: str) -> Iterator[DirectoryEntry]:
         prefix = f"{directory_path}/"
@@ -134,7 +154,8 @@ class FakeFiles:
         logging.getLogger("databricks.sdk.mixins.files").warning("retry %s", HOST)
         if self.upload_error is not None:
             raise self.upload_error
-        self.sizes[file_path] = Path(source_path).stat().st_size
+        self.contents[file_path] = Path(source_path).read_bytes()
+        self.sizes[file_path] = len(self.contents[file_path])
 
     def delete(self, file_path: str) -> None:
         del self.sizes[file_path]
@@ -330,7 +351,7 @@ class TestDatabricksSteps:
             ),
             "job": STARTED,
         }
-        assert len(workspace.files.sizes) == STORE_FILES
+        assert len(workspace.files.raw_paths) == STORE_FILES
         assert workspace.jobs.started == [JOB_ID]
 
     def test_both_commands_report_and_start_when_nothing_is_new(
@@ -352,7 +373,7 @@ class TestDatabricksSteps:
     ) -> None:
         outcome = complete_lake.ingest("--source", "airports")
         assert outcome.code == 0
-        assert len(workspace.files.sizes) == STORE_FILES
+        assert len(workspace.files.raw_paths) == STORE_FILES
         assert workspace.jobs.started == [JOB_ID]
 
     @pytest.mark.usefixtures("damaged_web")
@@ -382,11 +403,6 @@ class TestDatabricksSteps:
                 "RuntimeError",
                 id="unexpected",
             ),
-            pytest.param(
-                FakeWorkspace(login_error=ValueError(HOST)),
-                "Databricks login failed: ValueError",
-                id="login",
-            ),
         ],
     )
     def test_failed_upload_holds_back_the_job(
@@ -406,6 +422,32 @@ class TestDatabricksSteps:
         assert steps["upload"]["status"] == "failed"
         assert steps["upload"]["reason"].startswith(reason)
         assert steps["job"] == job_part("held_back", "upload failed")
+        assert broken.jobs.started == []
+        assert HOST not in json.dumps(outcome.printed)
+        assert HOST not in caplog.text
+        assert "Traceback" not in caplog.text
+
+    def test_failed_login_holds_back_the_upload_and_the_job(
+        self,
+        command_line: CommandLine,
+        workspace: FakeWorkspace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        broken = replace(workspace, login_error=ValueError(HOST))
+        monkeypatch.setattr(databricks.sdk, "WorkspaceClient", broken.connect)
+        outcome = command_line.ingest()
+        steps = outcome.printed["databricks"]
+        state = outcome.printed["state"]
+        assert outcome.code == 1
+        assert isinstance(steps, dict)
+        assert isinstance(state, dict)
+        assert state["restore"]["status"] == "failed"
+        assert state["restore"]["reason"].startswith(
+            "Databricks login failed: ValueError"
+        )
+        assert steps["upload"] == upload_part("held_back", "restore failed")
+        assert steps["job"] == job_part("held_back", "restore failed")
         assert broken.jobs.started == []
         assert HOST not in json.dumps(outcome.printed)
         assert HOST not in caplog.text
@@ -481,7 +523,7 @@ class TestDatabricksSteps:
         assert outcome.code == code
         assert isinstance(steps, dict)
         assert steps["job"] == job
-        assert len(workspace.files.sizes) == STORE_FILES
+        assert len(workspace.files.raw_paths) == STORE_FILES
         assert workspace.jobs.started == []
 
     def test_job_id_without_login_settings_skips_both(
