@@ -1,0 +1,67 @@
+# Automation
+
+## Monthly run
+
+`.github/workflows/gather.yml` runs `flightdelay ingest` on the 20th of each
+month, and whenever it is started by hand:
+
+```sh
+gh workflow run gather.yml
+```
+
+Only one run is active at a time, and a new one waits for it. A failed run shows
+as failed in the Actions tab and can be rerun there: it restores the saved state
+and collects what is still missing. The repository is public, so its run logs
+are too. GitHub turns off schedules in a public repository after 60 days without
+activity; turn the workflow on again in the Actions tab.
+
+## Repository secrets
+
+It needs three repository secrets:
+
+- `DATABRICKS_HOST`: the workspace URL, without a trailing slash.
+- `DATABRICKS_TOKEN`: a personal access token for that workspace.
+- `DATABRICKS_PIPELINE_JOB_ID`: the numeric id of the job.
+
+Set each with `gh secret set NAME`, which prompts for the value. A run with a
+missing secret fails before collecting anything. Make the [first copy of the
+state](recovery.md#state-between-runs) before the first run.
+
+## Upload and job
+
+`uv run flightdelay ingest` and `python -m flightdelay.ingestion.run_all` do the
+same work. They restore the stored state, collect the data, save the state,
+upload the raw files of the whole local store to
+`/Volumes/workspace/default/raw_data`, then start one existing Databricks job
+and exit without waiting for it. Limits such as `--source` affect collection
+only; the upload always covers the whole store.
+
+The settings are read from the environment only. `DATABRICKS_HOST` or
+`DATABRICKS_CONFIG_PROFILE` turns the upload on. With neither set, both the
+upload and the job are skipped, even if `~/.databrickscfg` exists.
+`DATABRICKS_PIPELINE_JOB_ID` is the job's numeric id. Without it, the upload runs
+and the job is skipped. Nothing loads `.env` by itself, so load it for one run
+with:
+
+```sh
+uv run --env-file .env flightdelay ingest
+```
+
+The job is made in Databricks, not in this repository. It must run the notebooks
+`01_bronze_raw_data_ingestion`, `02_silver_transformations` and
+`03_gold_feature_engineering`, in that order, each depending on the one before
+it. Other tasks in the job are ignored. If the job does not meet this, it is not
+started. The gold notebook saves `workspace.gold.flight_features`, one row per
+flight.
+
+The upload sends only the files the manifest names. For weather, that is the
+yearly compacted file when it is current, otherwise that year's airport files.
+A file already in the volume with the same size is not sent again. After the
+uploads, other files in the flights, weather and airports folders are deleted.
+If the volume holds a month, a weather year or an airport list that the local
+store lacks, or a file in another layout, nothing is changed, the files are
+listed, and the job is not started.
+
+The printed report has a `databricks` part with the upload and the job, each
+marked `done`, `skipped`, `held_back` or `failed`. After a failed collection, the
+complete data is still uploaded and the job is held back. Any failure exits 1.
