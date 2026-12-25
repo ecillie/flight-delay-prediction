@@ -42,8 +42,9 @@ class RefusingClient:
 
 class TestStepsFromEnvironment:
     @pytest.fixture
-    def home_config(self) -> None:
-        Path("~/.databrickscfg").expanduser().write_text(
+    def home_config(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        tmp_path.joinpath(".databrickscfg").write_text(
             f"[DEFAULT]\nhost = {HOST}\ntoken = {TOKEN}\n"
         )
 
