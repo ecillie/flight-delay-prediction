@@ -8,13 +8,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, runtime_checkable
 
-from databricks.sdk.errors import ResourceConflict
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from flightdelay.databricks.errors import (
     ManifestUnreadableError,
     NewerStateError,
     VolumeAction,
+    VolumeRequestError,
 )
 from flightdelay.databricks.services import (
     ListingFiles,
@@ -106,6 +106,14 @@ def read_latest_state(
     return read_state(files, number, settings)
 
 
+def number_is_taken(files: StateFiles, number: int, options: StateOptions) -> bool:
+    try:
+        latest = find_latest_number(files, options)
+    except VolumeRequestError:
+        return False
+    return latest is not None and latest >= number
+
+
 def create_manifest(
     files: StateFiles, version: StateVersion, options: StateOptions
 ) -> bool:
@@ -119,11 +127,13 @@ def create_manifest(
     with TemporaryDirectory() as folder:
         source = Path(folder).joinpath(name)
         source.write_text(manifest.model_dump_json(), encoding="utf-8")
-        with translate_failures(VolumeAction.UPLOAD, path):
-            try:
+        try:
+            with translate_failures(VolumeAction.UPLOAD, path):
                 files.upload_from(path, str(source), overwrite=False)
-            except ResourceConflict:
-                return False
+        except VolumeRequestError:
+            if not number_is_taken(files, version.number, options):
+                raise
+            return False
     return True
 
 
