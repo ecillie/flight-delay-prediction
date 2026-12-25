@@ -17,15 +17,20 @@ activity; turn the workflow on again in the Actions tab.
 
 ## Repository secrets
 
-It needs three repository secrets:
+It needs four repository secrets:
 
 - `DATABRICKS_HOST`: the workspace URL, without a trailing slash.
-- `DATABRICKS_TOKEN`: a personal access token for that workspace.
+- `DATABRICKS_CLIENT_ID`: the application id of a service principal.
+- `DATABRICKS_CLIENT_SECRET`: an OAuth secret of that service principal.
 - `DATABRICKS_PIPELINE_JOB_ID`: the numeric id of the job.
 
 Set each with `gh secret set NAME`, which prompts for the value. A run with a
 missing secret fails before collecting anything. Make the [first copy of the
 state](recovery.md#state-between-runs) before the first run.
+
+The service principal needs `USE CATALOG` on `workspace`, `USE SCHEMA` on
+`workspace.default`, `READ VOLUME` and `WRITE VOLUME` on
+`workspace.default.raw_data`, and `Can Manage Run` on the job.
 
 ## Upload and job
 
