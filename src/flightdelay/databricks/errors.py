@@ -10,6 +10,26 @@ class VolumeAction(StrEnum):
     DELETE = auto()
 
 
+class Variable(StrEnum):
+    HOST = "DATABRICKS_HOST"
+    PROFILE = "DATABRICKS_CONFIG_PROFILE"
+    JOB_ID = "DATABRICKS_PIPELINE_JOB_ID"
+
+
+class InvalidJobIdError(Exception):
+    def __init__(self, *, variable: Variable) -> None:
+        super().__init__(f"{variable} must be a positive whole number")
+        self.variable = variable
+
+
+class LoginFailedError(Exception):
+    def __init__(self, *, error: BaseException) -> None:
+        super().__init__(
+            f"Databricks login failed: {type(error).__name__}; check "
+            f"{Variable.HOST}, {Variable.PROFILE} and the login they select"
+        )
+
+
 class VolumeBlockedError(Exception):
     def __init__(self, *, blockers: tuple[Blocker, ...]) -> None:
         details = ", ".join(f"{item.path} ({item.reason})" for item in blockers)
