@@ -7,6 +7,7 @@ class VolumeAction(StrEnum):
     LIST = auto()
     CREATE_DIRECTORY = auto()
     UPLOAD = auto()
+    DOWNLOAD = auto()
     DELETE = auto()
 
 
@@ -52,6 +53,18 @@ class VolumeRequestError(Exception):
         )
         self.action = action
         self.path = path
+
+
+class NewerStateError(Exception):
+    def __init__(self, *, number: int) -> None:
+        super().__init__(f"newer state exists: manifest {number} is already taken")
+        self.number = number
+
+
+class ManifestUnreadableError(Exception):
+    def __init__(self, *, name: str) -> None:
+        super().__init__(f"state manifest {name} cannot be read")
+        self.name = name
 
 
 class JobAction(StrEnum):

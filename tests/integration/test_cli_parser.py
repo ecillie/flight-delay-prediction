@@ -11,7 +11,7 @@ COMMAND_FLAGS = {
     Command.WEATHER: ("--root", "--year", "--airport", "--force"),
     Command.COMPACT: ("--root", "--year", "--force"),
     Command.AUDIT: ("--root",),
-    Command.INGEST: ("--source", "--root", "--from", "--until"),
+    Command.INGEST: ("--source", "--root", "--from", "--until", "--first-copy"),
 }
 FLAG_ARGUMENTS = {
     "--root": ("--root", "elsewhere"),
@@ -22,8 +22,9 @@ FLAG_ARGUMENTS = {
     "--source": ("--source", "weather"),
     "--from": ("--from", "2023-01"),
     "--until": ("--until", "2023-01"),
+    "--first-copy": ("--first-copy",),
 }
-FLAG_NAMES = {"--from": "start", "--until": "end"}
+FLAG_NAMES = {"--from": "start", "--until": "end", "--first-copy": "first_copy"}
 
 
 class TestCommandHelp:
@@ -35,7 +36,7 @@ class TestCommandHelp:
             build_parser().parse_args([command, "--help"])
         assert exit_info.value.code == 0
         listed = re.findall(
-            r"^\s+(?:-h, )?(--[a-z]+)", capsys.readouterr().out, re.MULTILINE
+            r"^\s+(?:-h, )?(--[a-z-]+)", capsys.readouterr().out, re.MULTILINE
         )
         assert listed == ["--help", *COMMAND_FLAGS[command]]
 

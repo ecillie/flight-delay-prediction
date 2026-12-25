@@ -21,11 +21,14 @@ from flightdelay.storage.store import Store
 
 
 @runtime_checkable
-class VolumeFiles(Protocol):
+class ListingFiles(Protocol):
     def list_directory_contents(
         self, directory_path: str
     ) -> Iterable[DirectoryEntry]: ...
 
+
+@runtime_checkable
+class VolumeFiles(ListingFiles, Protocol):
     def create_directory(self, directory_path: str) -> None: ...
 
     def upload_from(
@@ -51,7 +54,7 @@ def translate_failures(action: VolumeAction, path: str) -> Generator[None]:
 
 
 def list_entries(
-    files: VolumeFiles, path: str, *, absent_is_empty: bool
+    files: ListingFiles, path: str, *, absent_is_empty: bool
 ) -> tuple[DirectoryEntry, ...]:
     entries: list[DirectoryEntry] = []
     with translate_failures(VolumeAction.LIST, path):
@@ -64,7 +67,7 @@ def list_entries(
 
 
 def walk_folder(
-    files: VolumeFiles, path: str, *, absent_is_empty: bool = False
+    files: ListingFiles, path: str, *, absent_is_empty: bool = False
 ) -> Iterator[DirectoryEntry]:
     for entry in list_entries(files, path, absent_is_empty=absent_is_empty):
         if not entry.is_directory:

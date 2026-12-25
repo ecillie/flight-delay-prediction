@@ -1,16 +1,20 @@
 import json
 import os
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from threading import Lock
 
 import pandas as pd
 import pyarrow as pa
 import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.config import Config
+from databricks.sdk.errors import AlreadyExists, NotFound
+from databricks.sdk.service.files import DirectoryEntry
 
+from flightdelay.databricks.errors import VolumeAction
 from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.schemas import WeatherResponse
@@ -35,6 +39,73 @@ class FlightDownloader:
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
         return self.marketing if "Marketing_Carrier" in url else self.reporting
+
+
+@dataclass(slots=True, kw_only=True)
+class FakeStateClient:
+    contents: dict[str, bytes] = field(default_factory=dict)
+    directories: set[str] = field(default_factory=set)
+    calls: list[tuple[VolumeAction, str]] = field(default_factory=list)
+    failures: dict[str, Exception] = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+
+    def add_file(self, path: str, content: bytes) -> None:
+        self.contents[path] = content
+        self.directories.update(str(parent) for parent in PurePosixPath(path).parents)
+
+    def called_paths(self, action: VolumeAction) -> list[str]:
+        return [path for called, path in self.calls if called == action]
+
+    def record_call(self, action: VolumeAction, path: str) -> None:
+        self.calls.append((action, path))
+        if error := self.failures.get(path):
+            raise error
+
+    def list_directory_contents(self, directory_path: str) -> list[DirectoryEntry]:
+        with self.lock:
+            self.record_call(VolumeAction.LIST, directory_path)
+            if directory_path not in self.directories:
+                raise NotFound("no directory")
+            folders = [
+                DirectoryEntry(path=f"{path}/", is_directory=True)
+                for path in sorted(self.directories)
+                if path != directory_path
+                and str(PurePosixPath(path).parent) == directory_path
+            ]
+            return folders + [
+                DirectoryEntry(path=path, is_directory=False, file_size=len(content))
+                for path, content in sorted(self.contents.items())
+                if str(PurePosixPath(path).parent) == directory_path
+            ]
+
+    def create_directory(self, directory_path: str) -> None:
+        with self.lock:
+            self.record_call(VolumeAction.CREATE_DIRECTORY, directory_path)
+            path = PurePosixPath(directory_path)
+            self.directories.update(str(item) for item in (path, *path.parents))
+
+    def upload_from(
+        self, file_path: str, source_path: str, *, overwrite: bool | None = None
+    ) -> None:
+        content = Path(source_path).read_bytes()
+        with self.lock:
+            self.record_call(VolumeAction.UPLOAD, file_path)
+            if overwrite is False and file_path in self.contents:
+                raise AlreadyExists("file exists")
+            self.add_file(file_path, content)
+
+    def download_to(self, file_path: str, destination: str) -> None:
+        with self.lock:
+            self.record_call(VolumeAction.DOWNLOAD, file_path)
+            if file_path not in self.contents:
+                raise NotFound("no file")
+            content = self.contents[file_path]
+        Path(destination).write_bytes(content)
+
+
+@pytest.fixture
+def state_client() -> FakeStateClient:
+    return FakeStateClient()
 
 
 def zip_flights(frame: pd.DataFrame) -> bytes:
