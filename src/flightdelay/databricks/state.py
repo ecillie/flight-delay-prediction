@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 from typing import Protocol, runtime_checkable
 
 from databricks.sdk.errors import ResourceConflict
-from databricks.sdk.service.files import DirectoryEntry
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from flightdelay.databricks.errors import (
@@ -17,16 +16,16 @@ from flightdelay.databricks.errors import (
     NewerStateError,
     VolumeAction,
 )
-from flightdelay.databricks.services import list_entries, translate_failures
+from flightdelay.databricks.services import (
+    ListingFiles,
+    list_entries,
+    translate_failures,
+)
 from flightdelay.storage.schemas import PartitionRecord
 
 
 @runtime_checkable
-class StateFiles(Protocol):
-    def list_directory_contents(
-        self, directory_path: str
-    ) -> Iterable[DirectoryEntry]: ...
-
+class StateFiles(ListingFiles, Protocol):
     def create_directory(self, directory_path: str) -> None: ...
 
     def upload_from(
@@ -64,11 +63,7 @@ def get_manifest_name(number: int) -> str:
 
 
 def find_latest_number(files: StateFiles, options: StateOptions) -> int | None:
-    entries = list_entries(
-        files,  # ty: ignore[invalid-argument-type]  # listing never calls delete
-        options.manifests_path,
-        absent_is_empty=True,
-    )
+    entries = list_entries(files, options.manifests_path, absent_is_empty=True)
     names = (
         (entry.path or "").rpartition("/")[2]
         for entry in entries
