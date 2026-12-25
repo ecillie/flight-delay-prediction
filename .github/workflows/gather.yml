@@ -1,0 +1,46 @@
+name: Monthly data gathering
+
+on:
+  schedule:
+    - cron: "17 9 20 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gather
+  cancel-in-progress: false
+
+jobs:
+  gather:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+
+      - name: Install the project
+        run: uv sync --locked --no-dev
+
+      - name: Gather, upload and start the Databricks job
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DATABRICKS_PIPELINE_JOB_ID: ${{ secrets.DATABRICKS_PIPELINE_JOB_ID }}
+        run: |
+          # Without these, ingest skips the upload or the job and still succeeds.
+          missing=0
+          for name in DATABRICKS_HOST DATABRICKS_TOKEN DATABRICKS_PIPELINE_JOB_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is not set"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          uv run --no-sync flightdelay ingest
