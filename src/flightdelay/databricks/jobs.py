@@ -46,11 +46,11 @@ class StartedRun:
 
 
 @contextmanager
-def translate_failures(action: JobAction, job_id: int) -> Generator[None]:
+def translate_failures(action: JobAction) -> Generator[None]:
     try:
         yield
     except SDK_FAILURES as err:
-        raise JobRequestError(action=action, job_id=job_id, error=err) from err
+        raise JobRequestError(action=action, error=err) from err
 
 
 def name_notebook(task: Task) -> str | None:
@@ -91,13 +91,13 @@ def runs_in_order(tasks: tuple[Task, ...], notebooks: tuple[str, ...]) -> bool:
     )
 
 
-def find_refusal(job: Job, job_id: int, options: JobOptions) -> JobRefusedError | None:
+def find_refusal(job: Job, options: JobOptions) -> JobRefusedError | None:
     settings = job.settings
     tasks = tuple(settings.tasks or ()) if settings is not None else ()
     if runs_in_order(tasks, options.notebooks):
         return None
     found = tuple(name for task in tasks if (name := name_notebook(task)) is not None)
-    return JobRefusedError(job_id=job_id, expected=options.notebooks, found=found)
+    return JobRefusedError(expected=options.notebooks, found=found)
 
 
 def find_run_url(client: Jobs, run_id: int) -> str | None:
@@ -114,11 +114,11 @@ def start_job(
     client: Jobs, job_id: int, options: JobOptions | None = None
 ) -> StartedRun:
     settings = options if options is not None else JobOptions()
-    with translate_failures(JobAction.GET, job_id):
+    with translate_failures(JobAction.GET):
         job = client.get(job_id)
-    if refusal := find_refusal(job, job_id, settings):
+    if refusal := find_refusal(job, settings):
         raise refusal
-    with translate_failures(JobAction.RUN_NOW, job_id):
+    with translate_failures(JobAction.RUN_NOW):
         waiter = client.run_now(job_id, queue=QueueSettings(enabled=True))
     run_id = waiter.response.run_id
     return StartedRun(run_id=run_id, url=find_run_url(client, run_id))

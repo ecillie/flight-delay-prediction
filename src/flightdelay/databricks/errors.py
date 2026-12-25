@@ -40,23 +40,19 @@ class JobAction(StrEnum):
 
 
 class JobRefusedError(Exception):
-    def __init__(
-        self, *, job_id: int, expected: tuple[str, ...], found: tuple[str, ...]
-    ) -> None:
+    def __init__(self, *, expected: tuple[str, ...], found: tuple[str, ...]) -> None:
         super().__init__(
-            f"job {job_id} was not started; expected notebooks, each depending on "
+            "job was not started; expected notebooks, each depending on "
             f"the one before: {', '.join(expected)}; found: "
             f"{', '.join(found) or 'none'}"
         )
-        self.job_id = job_id
         self.expected = expected
         self.found = found
 
 
 class JobRequestError(Exception):
-    def __init__(self, *, action: JobAction, job_id: int, error: BaseException) -> None:
+    def __init__(self, *, action: JobAction, error: BaseException) -> None:
         super().__init__(
-            f"Databricks {action} failed for job {job_id}: {type(error).__name__}"
+            f"Databricks {action} failed for the job: {type(error).__name__}"
         )
         self.action = action
-        self.job_id = job_id

@@ -214,6 +214,7 @@ class TestStartJob:
         assert ", ".join((BRONZE, SILVER, GOLD)) in str(raised.value)
         assert f"found: {', '.join(found) or 'none'}" in str(raised.value)
         assert "someone" not in str(raised.value)
+        assert str(JOB_ID) not in str(raised.value)
 
     @pytest.mark.parametrize(
         ("failures", "action"),
@@ -252,9 +253,12 @@ class TestStartJob:
             start_job(client, JOB_ID)
 
         assert raised.value.action == action
-        assert raised.value.job_id == JOB_ID
         assert SECRET not in str(raised.value)
-        assert raised.value.__cause__ is (failures.get or failures.run_now)
+        assert str(JOB_ID) not in str(raised.value)
+        assert action in str(raised.value)
+        cause = failures.get or failures.run_now
+        assert type(cause).__name__ in str(raised.value)
+        assert raised.value.__cause__ is cause
         assert client.started == []
 
     @pytest.mark.parametrize(
