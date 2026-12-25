@@ -1,8 +1,9 @@
-"""Collect flights, airports and weather in order, fetching only what is missing."""
+"""Collect what is missing, then upload the store and start the Databricks job."""
 
 import argparse
 import json
 import logging
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import requests
 
+from flightdelay.databricks.delivery import deliver_store
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import (
     Downloader,
@@ -149,8 +151,10 @@ def run_ingestion(command: CommandOptions) -> int:
         report = collection.run(
             CollectionOptions(run_range=run_range, sources=command.sources)
         )
-    print(json.dumps(report.as_dict, indent=2))
-    return ExitCode.FAILURE if report.has_failures else ExitCode.SUCCESS
+    delivery = deliver_store(store, os.environ, collection_failed=report.has_failures)
+    print(json.dumps(report.as_dict | {"databricks": delivery.as_dict}, indent=2))
+    failed = report.has_failures or delivery.has_failures
+    return ExitCode.FAILURE if failed else ExitCode.SUCCESS
 
 
 if __name__ == "__main__":

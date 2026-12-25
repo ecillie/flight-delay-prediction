@@ -224,6 +224,23 @@ class TestMain:
             "not_published": [],
             "skipped": [],
             "failed": [],
+            "databricks": {
+                "upload": {
+                    "status": "skipped",
+                    "reason": (
+                        "neither DATABRICKS_HOST nor DATABRICKS_CONFIG_PROFILE is set"
+                    ),
+                    "uploaded": None,
+                    "deleted": None,
+                    "already_present": None,
+                },
+                "job": {
+                    "status": "skipped",
+                    "reason": "DATABRICKS_PIPELINE_JOB_ID is not set",
+                    "run_id": None,
+                    "url": None,
+                },
+            },
         }
 
     def test_exits_with_failure_when_a_source_fails(
