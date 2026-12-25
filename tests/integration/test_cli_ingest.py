@@ -1,11 +1,26 @@
 import json
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+import logging
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Self
 
+import databricks.sdk
 import pytest
 import requests
+from databricks.sdk.errors import NotFound, PermissionDenied
+from databricks.sdk.service.files import DirectoryEntry
+from databricks.sdk.service.jobs import (
+    Job,
+    JobSettings,
+    NotebookTask,
+    QueueSettings,
+    Run,
+    RunNowResponse,
+    Task,
+    TaskDependency,
+    Wait,
+)
 
 from flightdelay.cli import build_parser, main
 from flightdelay.ingestion import run_all
@@ -20,6 +35,18 @@ LABELS = (
     "weather_year/2023",
 )
 JANUARY_ARGUMENTS = ("--from", "2023-01", "--until", "2023-01")
+HOST = "https://secret-workspace.invalid"
+JOB_ID = 77
+RUN_ID = 901
+RUN_URL = f"{HOST}/jobs/77/runs/901"
+NOTEBOOKS = (
+    "01_bronze_raw_data_ingestion",
+    "02_silver_transformations",
+    "03_gold_feature_engineering",
+)
+STORE_FILES = 3
+UPLOAD_OFF = "neither DATABRICKS_HOST nor DATABRICKS_CONFIG_PROFILE is set"
+NO_JOB_ID = "DATABRICKS_PIPELINE_JOB_ID is not set"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -79,6 +106,110 @@ class CommandLine:
         return self.run(run_all.main, [], [*JANUARY_ARGUMENTS, *options])
 
 
+@dataclass(slots=True, kw_only=True)
+class FakeFiles:
+    sizes: dict[str, int] = field(default_factory=dict)
+    upload_error: Exception | None = None
+
+    def list_directory_contents(self, directory_path: str) -> Iterator[DirectoryEntry]:
+        prefix = f"{directory_path}/"
+        inside = [path for path in self.sizes if path.startswith(prefix)]
+        if not inside:
+            raise NotFound("no directory")
+        names = {path.removeprefix(prefix).partition("/")[0] for path in inside}
+        for child in (f"{prefix}{name}" for name in sorted(names)):
+            yield DirectoryEntry(
+                path=child,
+                is_directory=child not in self.sizes,
+                file_size=self.sizes.get(child),
+            )
+
+    def create_directory(self, directory_path: str) -> None:
+        return None
+
+    def upload_from(
+        self, file_path: str, source_path: str, *, overwrite: bool | None = None
+    ) -> None:
+        logging.getLogger("databricks.sdk").warning("slow call to %s", HOST)
+        logging.getLogger("databricks.sdk.mixins.files").warning("retry %s", HOST)
+        if self.upload_error is not None:
+            raise self.upload_error
+        self.sizes[file_path] = Path(source_path).stat().st_size
+
+    def delete(self, file_path: str) -> None:
+        del self.sizes[file_path]
+
+
+@dataclass(slots=True, kw_only=True)
+class FakeJobs:
+    notebooks: tuple[str, ...] = NOTEBOOKS
+    run_error: Exception | None = None
+    started: list[int] = field(default_factory=list)
+
+    def get(self, job_id: int) -> Job:
+        tasks = [
+            Task(
+                task_key=name,
+                notebook_task=NotebookTask(notebook_path=f"/Workspace/{name}"),
+                depends_on=[
+                    TaskDependency(task_key=parent)
+                    for parent in self.notebooks[:position][-1:]
+                ],
+            )
+            for position, name in enumerate(self.notebooks)
+        ]
+        return Job(job_id=job_id, settings=JobSettings(tasks=tasks))
+
+    def run_now(self, job_id: int, *, queue: QueueSettings | None = None) -> Wait[Run]:
+        if self.run_error is not None:
+            raise self.run_error
+        self.started.append(job_id)
+        return Wait(Run, response=RunNowResponse(run_id=RUN_ID), run_id=RUN_ID)
+
+    def get_run(self, run_id: int) -> Run:
+        return Run(run_id=run_id, run_page_url=RUN_URL)
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class FakeWorkspace:
+    files: FakeFiles = field(default_factory=FakeFiles)
+    jobs: FakeJobs = field(default_factory=FakeJobs)
+    login_error: Exception | None = None
+
+    def connect(self) -> FakeWorkspace:
+        if self.login_error is not None:
+            raise self.login_error
+        return self
+
+
+def upload_part(
+    status: str,
+    reason: str | None = None,
+    uploaded: int | None = None,
+    deleted: int | None = None,
+    already_present: int | None = None,
+) -> dict[str, object]:
+    return {
+        "status": status,
+        "reason": reason,
+        "uploaded": uploaded,
+        "deleted": deleted,
+        "already_present": already_present,
+    }
+
+
+def job_part(
+    status: str,
+    reason: str | None = None,
+    run_id: int | None = None,
+    url: str | None = None,
+) -> dict[str, object]:
+    return {"status": status, "reason": reason, "run_id": run_id, "url": url}
+
+
+STARTED = job_part("done", run_id=RUN_ID, url=RUN_URL)
+
+
 def report_collected(*labels: str) -> Outcome:
     return Outcome(code=0, printed=report_body(collected=labels))
 
@@ -96,6 +227,10 @@ def report_body(
         "not_published": [],
         "skipped": [],
         "failed": [],
+        "databricks": {
+            "upload": upload_part("skipped", UPLOAD_OFF),
+            "job": job_part("skipped", NO_JOB_ID),
+        },
     }
 
 
@@ -168,6 +303,205 @@ class TestIngest:
         assert outcome.code == 1
         assert isinstance(failed, list)
         assert [failure["label"] for failure in failed] == ["weather"]
+
+
+class TestDatabricksSteps:
+    @pytest.fixture
+    def workspace(self, monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
+        fake = FakeWorkspace()
+        monkeypatch.setenv("DATABRICKS_HOST", HOST)
+        monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", str(JOB_ID))
+        monkeypatch.setattr(databricks.sdk, "WorkspaceClient", fake.connect)
+        return fake
+
+    @pytest.fixture
+    def damaged_web(self, monkeypatch: pytest.MonkeyPatch, web: FakeWeb) -> None:
+        damaged = replace(web, airports=b"not,airports\n1,2\n")
+        monkeypatch.setattr(requests.Session, "get", damaged.get)
+
+    def test_uploads_the_store_and_starts_the_job(
+        self, command_line: CommandLine, workspace: FakeWorkspace
+    ) -> None:
+        outcome = command_line.ingest()
+        assert outcome.code == 0
+        assert outcome.printed["databricks"] == {
+            "upload": upload_part(
+                "done", uploaded=STORE_FILES, deleted=0, already_present=0
+            ),
+            "job": STARTED,
+        }
+        assert len(workspace.files.sizes) == STORE_FILES
+        assert workspace.jobs.started == [JOB_ID]
+
+    def test_both_commands_report_and_start_when_nothing_is_new(
+        self, command_line: CommandLine, workspace: FakeWorkspace
+    ) -> None:
+        command_line.ingest()
+        outcome = command_line.ingest()
+        assert outcome == command_line.run_module()
+        assert outcome.printed["databricks"] == {
+            "upload": upload_part(
+                "done", uploaded=0, deleted=0, already_present=STORE_FILES
+            ),
+            "job": STARTED,
+        }
+        assert workspace.jobs.started == [JOB_ID] * 3
+
+    def test_limited_run_uploads_the_whole_store(
+        self, complete_lake: CommandLine, workspace: FakeWorkspace
+    ) -> None:
+        outcome = complete_lake.ingest("--source", "airports")
+        assert outcome.code == 0
+        assert len(workspace.files.sizes) == STORE_FILES
+        assert workspace.jobs.started == [JOB_ID]
+
+    @pytest.mark.usefixtures("damaged_web")
+    def test_failed_collection_uploads_and_holds_back_the_job(
+        self, command_line: CommandLine, workspace: FakeWorkspace
+    ) -> None:
+        outcome = command_line.ingest()
+        assert outcome.code == 1
+        assert outcome.printed["databricks"] == {
+            "upload": upload_part("done", uploaded=1, deleted=0, already_present=0),
+            "job": job_part("held_back", "collection failed"),
+        }
+        assert workspace.jobs.started == []
+
+    @pytest.mark.parametrize(
+        ("broken", "reason"),
+        [
+            pytest.param(
+                FakeWorkspace(
+                    files=FakeFiles(upload_error=PermissionDenied(f"{HOST} no"))
+                ),
+                "Databricks upload failed for /Volumes/",
+                id="sdk",
+            ),
+            pytest.param(
+                FakeWorkspace(files=FakeFiles(upload_error=RuntimeError(HOST))),
+                "RuntimeError",
+                id="unexpected",
+            ),
+            pytest.param(
+                FakeWorkspace(login_error=ValueError(HOST)),
+                "Databricks login failed: ValueError",
+                id="login",
+            ),
+        ],
+    )
+    def test_failed_upload_holds_back_the_job(
+        self,
+        command_line: CommandLine,
+        workspace: FakeWorkspace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        broken: FakeWorkspace,
+        reason: str,
+    ) -> None:
+        monkeypatch.setattr(databricks.sdk, "WorkspaceClient", broken.connect)
+        outcome = command_line.ingest()
+        steps = outcome.printed["databricks"]
+        assert outcome.code == 1
+        assert isinstance(steps, dict)
+        assert steps["upload"]["status"] == "failed"
+        assert steps["upload"]["reason"].startswith(reason)
+        assert steps["job"] == job_part("held_back", "upload failed")
+        assert broken.jobs.started == []
+        assert HOST not in json.dumps(outcome.printed)
+        assert HOST not in caplog.text
+        assert "Traceback" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("jobs", "reason"),
+        [
+            pytest.param(
+                FakeJobs(notebooks=NOTEBOOKS[:1]),
+                "job was not started; expected notebooks",
+                id="refused",
+            ),
+            pytest.param(
+                FakeJobs(run_error=PermissionDenied(f"{HOST} no")),
+                "Databricks run_now failed for the job: PermissionDenied",
+                id="rejected",
+            ),
+            pytest.param(
+                FakeJobs(run_error=KeyError(HOST)), "KeyError", id="unexpected"
+            ),
+        ],
+    )
+    def test_failed_job_step_exits_with_failure(
+        self,
+        command_line: CommandLine,
+        workspace: FakeWorkspace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        jobs: FakeJobs,
+        reason: str,
+    ) -> None:
+        broken = replace(workspace, jobs=jobs)
+        monkeypatch.setattr(databricks.sdk, "WorkspaceClient", broken.connect)
+        outcome = command_line.ingest()
+        steps = outcome.printed["databricks"]
+        assert outcome.code == 1
+        assert isinstance(steps, dict)
+        assert steps["upload"]["status"] == "done"
+        assert steps["job"]["status"] == "failed"
+        assert steps["job"]["reason"].startswith(reason)
+        assert HOST not in json.dumps(outcome.printed)
+        assert HOST not in caplog.text
+        assert "Traceback" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("job_id", "code", "job"),
+        [
+            pytest.param("", 0, job_part("skipped", NO_JOB_ID), id="missing"),
+            pytest.param(
+                "abc",
+                1,
+                job_part(
+                    "failed",
+                    "DATABRICKS_PIPELINE_JOB_ID must be a positive whole number",
+                ),
+                id="malformed",
+            ),
+        ],
+    )
+    def test_unusable_job_id_still_uploads(
+        self,
+        command_line: CommandLine,
+        workspace: FakeWorkspace,
+        monkeypatch: pytest.MonkeyPatch,
+        job_id: str,
+        code: int,
+        job: dict[str, object],
+    ) -> None:
+        monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", job_id)
+        outcome = command_line.ingest()
+        steps = outcome.printed["databricks"]
+        assert outcome.code == code
+        assert isinstance(steps, dict)
+        assert steps["job"] == job
+        assert len(workspace.files.sizes) == STORE_FILES
+        assert workspace.jobs.started == []
+
+    def test_job_id_without_login_settings_skips_both(
+        self, command_line: CommandLine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", str(JOB_ID))
+        outcome = command_line.ingest()
+        assert outcome.code == 0
+        assert outcome.printed["databricks"] == {
+            "upload": upload_part("skipped", UPLOAD_OFF),
+            "job": job_part("skipped", UPLOAD_OFF),
+        }
+
+    @pytest.mark.usefixtures("workspace")
+    def test_logs_neither_the_link_nor_sdk_warnings(
+        self, command_line: CommandLine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        command_line.ingest()
+        assert HOST not in caplog.text
 
 
 class TestEntryPointOptions:
