@@ -1,0 +1,34 @@
+from enum import StrEnum, auto
+
+from flightdelay.databricks.domain import Blocker
+
+
+class VolumeAction(StrEnum):
+    LIST = auto()
+    CREATE_DIRECTORY = auto()
+    UPLOAD = auto()
+    DELETE = auto()
+
+
+class VolumeBlockedError(Exception):
+    def __init__(self, *, blockers: tuple[Blocker, ...]) -> None:
+        details = ", ".join(f"{item.path} ({item.reason})" for item in blockers)
+        super().__init__(f"volume left unchanged, blocked by: {details}")
+        self.blockers = blockers
+
+
+class VolumeMismatchError(Exception):
+    def __init__(self, *, paths: tuple[str, ...]) -> None:
+        super().__init__(f"volume differs from the store at: {', '.join(paths)}")
+        self.paths = paths
+
+
+class VolumeRequestError(Exception):
+    def __init__(
+        self, *, action: VolumeAction, path: str, error: BaseException
+    ) -> None:
+        super().__init__(
+            f"Databricks {action} failed for {path}: {type(error).__name__}"
+        )
+        self.action = action
+        self.path = path
