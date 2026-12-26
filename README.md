@@ -48,7 +48,6 @@ uv build --wheel
 | `tests/` | Tests |
 | `Databricks/notebooks/` | Bronze, silver and gold notebooks |
 | `.github/workflows/` | Monthly gathering workflow |
-| `sql/` | SQL scripts |
 | `docs/` | Documentation |
 | `papers/` | [Working paper](papers/Flight_Delays_Prediction_Working_Paper.ipynb) |
 | `data/` | Collected data. Not in Git. |
