@@ -67,3 +67,15 @@ preserved legacy ID when available, otherwise the new batch-local record number.
 This preserves existing historical `rowid % 10` samples after migration.
 Globbing the raw/cleaned roots would also read retired generations and must be
 avoided.
+
+## Gold table on your computer
+
+A normal run does not download the gold table. To copy it here, run:
+
+```sh
+uv run --env-file .env python -m flightdelay.databricks.export
+```
+
+It writes `data/gold/flight_features.parquet` and replaces that file only after
+every row has arrived. `--table` picks another table, `--folder` another folder,
+and `--warehouse-id` a SQL warehouse when the workspace has more than one.
