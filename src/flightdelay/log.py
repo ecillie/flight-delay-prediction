@@ -86,6 +86,20 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
+class OtherLibraryHandler(logging.StreamHandler):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name.partition(".")[0] not in (PACKAGE, "py")
+
+
+def claim_root_logger() -> None:
+    root = logging.getLogger()
+    if any(isinstance(item, OtherLibraryHandler) for item in root.handlers):
+        return
+    handler = OtherLibraryHandler()
+    handler.setLevel(logging.WARNING)
+    root.addHandler(handler)
+
+
 def find_log_directory() -> Path:
     return Path(os.environ.get(LOG_DIR_VARIABLE) or ".logs")
 
@@ -104,6 +118,7 @@ def open_log_file(package: logging.Logger) -> None:
 
 
 def configure_logging(*, debug: bool = False) -> None:
+    claim_root_logger()
     package = logging.getLogger(PACKAGE)
     package.setLevel(logging.DEBUG)
     terminal = next(
@@ -130,6 +145,10 @@ def reset_logging() -> None:
         warnings.removeHandler(handler)
         handler.close()
     package.setLevel(logging.NOTSET)
+    root = logging.getLogger()
+    for handler in tuple(root.handlers):
+        if isinstance(handler, OtherLibraryHandler):
+            root.removeHandler(handler)
 
 
 @contextmanager

@@ -48,6 +48,21 @@ class TestLogging:
             "ingestion",
         )
 
+    def test_a_library_logging_through_the_root_adds_no_second_line(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(logging.root, "handlers", [])
+        configure_logging()
+
+        logging.debug("from a library")
+        logger.warning("once")
+        logging.getLogger("library").warning("still shown")
+
+        output = capsys.readouterr().err
+        assert output.count("once") == 1
+        assert output.count("still shown") == 1
+        assert "from a library" not in output
+
     def test_failure_is_filed_with_its_traceback_only(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
