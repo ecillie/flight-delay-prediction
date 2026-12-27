@@ -240,8 +240,7 @@ class TestConfiguredRun:
             "status": "done",
             "reason": None,
             "number": 1,
-            "downloaded": 0,
-            "already_present": 0,
+            "partitions": 0,
         }
         assert outcome.part("state", "save") == {
             "status": "done",
@@ -285,6 +284,32 @@ class TestConfiguredRun:
         }
         assert version is not None
         assert [record.partition_key for record in version.records] == ["2023-01"]
+
+
+class TestNothingKeptLocally:
+    @pytest.mark.usefixtures("stored_state")
+    def test_a_configured_run_leaves_no_data_behind(
+        self, ingest: Ingest, workspace: FakeWorkspace
+    ) -> None:
+        assert ingest().code == 0
+        assert not ingest.root.exists()
+
+    @pytest.mark.usefixtures("stored_state")
+    def test_stored_data_is_not_downloaded_again(
+        self, ingest: Ingest, workspace: FakeWorkspace, web: FakeWeb
+    ) -> None:
+        ingest()
+        workspace.files.calls.clear()
+        web.calls_before.clear()
+
+        outcome = ingest()
+
+        fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
+        assert outcome.code == 0
+        assert outcome.printed["collected"] == []
+        assert web.calls_before == []
+        assert [path for path in fetched if "/flights/" in path] == []
+        assert [path for path in fetched if "/weather/" in path] == []
 
 
 class TestStoppedBeforeCollecting:

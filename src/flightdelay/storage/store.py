@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import pyarrow.parquet as pq
 
@@ -47,10 +48,28 @@ from flightdelay.storage.util import (
 )
 
 
+@runtime_checkable
+class RemoteCopy(Protocol):
+    def holds(self, record: PartitionRecord) -> bool: ...
+
+    def fetch(self, records: tuple[PartitionRecord, ...]) -> None: ...
+
+
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Store:
     options: StorageOptions
     manifest: ManifestPort
+    remote: RemoteCopy | None = None
+
+    def is_held_remotely(self, record: PartitionRecord) -> bool:
+        return self.remote is not None and self.remote.holds(record)
+
+    def is_available(self, record: PartitionRecord) -> bool:
+        return self.is_held_remotely(record) or record_is_current(self, record)
+
+    def fetch(self, records: tuple[PartitionRecord, ...]) -> None:
+        if self.remote is not None:
+            self.remote.fetch(records)
 
     def resolve(self, relative_path: str) -> Path:
         path = self.options.root.joinpath(relative_path).resolve()
@@ -67,8 +86,8 @@ class Store:
         record = self.manifest.get(partition)
         if record is None:
             return False
-        return record_covers_period(partition, record, through) and record_is_current(
-            self, record
+        return record_covers_period(partition, record, through) and self.is_available(
+            record
         )
 
     def publish(
@@ -97,7 +116,7 @@ class Store:
                 current is not None
                 and not force
                 and record_covers_period(partition, current, through)
-                and record_is_current(self, current)
+                and self.is_available(current)
             ):
                 return current
             return publish_locked(

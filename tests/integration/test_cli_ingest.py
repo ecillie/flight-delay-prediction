@@ -369,12 +369,12 @@ class TestDatabricksSteps:
         assert workspace.jobs.started == [JOB_ID] * 3
 
     def test_limited_run_uploads_the_whole_store(
-        self, complete_lake: CommandLine, workspace: FakeWorkspace
+        self, workspace: FakeWorkspace, complete_lake: CommandLine
     ) -> None:
         outcome = complete_lake.ingest("--source", "airports")
         assert outcome.code == 0
         assert len(workspace.files.raw_paths) == STORE_FILES
-        assert workspace.jobs.started == [JOB_ID]
+        assert workspace.jobs.started == [JOB_ID] * 2
 
     @pytest.mark.usefixtures("damaged_web")
     def test_failed_collection_uploads_and_holds_back_the_job(

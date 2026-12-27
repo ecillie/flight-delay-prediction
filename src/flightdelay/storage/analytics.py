@@ -71,7 +71,7 @@ def select_weather_records(
         if record.dataset == Dataset.WEATHER_YEAR
         and json.loads(record.provenance_json).get("source_generations")
         == weather_generations(records, record.year)
-        and record_is_current(store, record)
+        and store.is_available(record)
     }
     return tuple(
         record
@@ -98,6 +98,7 @@ def register_dataset(
     name: str,
     records: tuple[PartitionRecord, ...],
 ) -> None:
+    store.fetch(records)
     if any(not record_is_current(store, record) for record in records):
         raise IntegrityError(
             path=store.options.manifest_path,
@@ -195,16 +196,21 @@ def compact_weather(store: Store, year: int, *, force: bool = False) -> Partitio
         )
         if len(records) == 0:
             raise MissingDatasetError(dataset=f"weather for {year}")
-        for record in records:
-            audit_record(store, record)
         generations = weather_generations(records, year)
         current = store.manifest.get(partition)
-        if current is not None and not force and record_is_current(store, current):
-            if (
-                json.loads(current.provenance_json).get("source_generations")
-                == generations
-            ):
-                return current
+        matching = (
+            current is not None
+            and not force
+            and json.loads(current.provenance_json).get("source_generations")
+            == generations
+        )
+        if matching and store.is_held_remotely(current):
+            return current
+        store.fetch(records)
+        for record in records:
+            audit_record(store, record)
+        if matching and record_is_current(store, current):
+            return current
         return publish_locked(
             store,
             partition,

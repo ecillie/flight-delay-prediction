@@ -3,7 +3,7 @@
 import logging
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -17,7 +17,7 @@ from flightdelay.databricks.state import (
     read_latest_state,
 )
 from flightdelay.storage.errors import StorageSpaceError
-from flightdelay.storage.schemas import FileInfo
+from flightdelay.storage.schemas import FileInfo, PartitionRecord
 from flightdelay.storage.store import Store
 from flightdelay.storage.transfer import adopt_records, find_missing_files, place_file
 
@@ -34,13 +34,6 @@ class NoStoredStateError(Exception):
 class TransferOptions:
     workers: int = 8
     progress_interval: int = 250
-
-
-@dataclass(slots=True, kw_only=True, frozen=True)
-class RestoreResult:
-    version: StateVersion
-    downloaded: int
-    already_present: int
 
 
 def get_state_path(info: FileInfo, options: StateOptions) -> str:
@@ -105,35 +98,49 @@ def download_files(
             stopped.set()
 
 
+@dataclass(slots=True, kw_only=True, frozen=True)
+class StateCopy:
+    store: Store
+    files: StateFiles
+    records: frozenset[PartitionRecord]
+    options: StateOptions = field(default_factory=StateOptions)
+    transfer: TransferOptions = field(default_factory=TransferOptions)
+
+    def holds(self, record: PartitionRecord) -> bool:
+        return record in self.records
+
+    def fetch(self, records: tuple[PartitionRecord, ...]) -> None:
+        missing = find_missing_files(self.store, records)
+        if len(missing) == 0:
+            return
+        check_free_space(self.store, missing)
+        logger.info(
+            "fetching %d stored files, %.1f MB",
+            len(missing),
+            sum(info.size_bytes for info in missing) / 1_000_000,
+        )
+        download_files(self.store, self.files, missing, self.options, self.transfer)
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class RestoreResult:
+    version: StateVersion
+    remote: StateCopy
+
+
 def restore_state(
-    store: Store,
-    files: StateFiles,
-    options: StateOptions | None = None,
-    transfer: TransferOptions | None = None,
+    store: Store, files: StateFiles, options: StateOptions | None = None
 ) -> RestoreResult:
     settings = options if options is not None else StateOptions()
     version = read_latest_state(files, settings)
     if version is None:
         raise NoStoredStateError(path=settings.root)
-    missing = find_missing_files(store, version.records)
-    check_free_space(store, missing)
-    logger.info(
-        "restoring state %d: %d files, %.1f MB to download",
-        version.number,
-        len(missing),
-        sum(info.size_bytes for info in missing) / 1_000_000,
-    )
-    download_files(store, files, missing, settings, transfer or TransferOptions())
     adopt_records(store, version.records)
-    result = RestoreResult(
-        version=version,
-        downloaded=len(missing),
-        already_present=2 * len(version.records) - len(missing),
+    remote = StateCopy(
+        store=store,
+        files=files,
+        records=frozenset(version.records),
+        options=settings,
     )
-    logger.info(
-        "restored state %d: %d files downloaded, %d already present",
-        version.number,
-        result.downloaded,
-        result.already_present,
-    )
-    return result
+    logger.info("read state %d: %d partitions", version.number, len(version.records))
+    return RestoreResult(version=version, remote=remote)

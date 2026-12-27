@@ -13,7 +13,7 @@ from databricks.sdk.errors import PermissionDenied
 from flightdelay.databricks.errors import VolumeAction, VolumeRequestError
 from flightdelay.databricks.restore import (
     NoStoredStateError,
-    RestoreResult,
+    StateCopy,
     TransferOptions,
     get_state_path,
     restore_state,
@@ -21,7 +21,6 @@ from flightdelay.databricks.restore import (
 from flightdelay.databricks.state import StateOptions, StateVersion, add_state
 from flightdelay.ingestion.weather.schemas import WeatherResponse
 from flightdelay.ingestion.weather.transforms import prepare_weather_batches
-from flightdelay.storage.analytics import audit_store
 from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import IntegrityError, StorageSpaceError
 from flightdelay.storage.schemas import FileInfo, PartitionRecord
@@ -88,7 +87,7 @@ class TestRestore:
             f"/state/{info.relative_path}"
         )
 
-    def test_empty_folder_gets_every_partition_complete(
+    def test_empty_folder_gets_every_partition_without_data_files(
         self,
         stored: Stored,
         target_store: Store,
@@ -96,47 +95,41 @@ class TestRestore:
         weather_partition: Partition,
     ) -> None:
         result = restore_state(target_store, stored.client)
+        restored = replace(target_store, remote=result.remote)
 
-        assert result == RestoreResult(
-            version=StateVersion(number=1, records=stored.records),
-            downloaded=4,
-            already_present=0,
-        )
-        assert target_store.is_complete(flight_partition)
-        assert target_store.is_complete(weather_partition)
-        assert target_store.manifest.records() == stored.records
-        assert audit_store(target_store)["unreferenced_files"] == []
-        assert sorted(stored.downloaded_data) == sorted(stored.paths)
-        assert list(target_store.options.root.joinpath(".staging").iterdir()) == []
+        assert result.version == StateVersion(number=1, records=stored.records)
+        assert restored.is_complete(flight_partition)
+        assert restored.is_complete(weather_partition)
+        assert restored.manifest.records() == stored.records
+        assert stored.downloaded_data == []
+        assert list_files(restored.options.root.joinpath("raw")) == set()
 
-    def test_second_restore_downloads_no_data_file(
+    def test_fetch_downloads_only_the_requested_partition_once(
         self, stored: Stored, target_store: Store
     ) -> None:
-        restore_state(target_store, stored.client)
-        stored.client.calls.clear()
+        remote = restore_state(target_store, stored.client).remote
+        wanted = stored.records[:1]
 
-        result = restore_state(target_store, stored.client)
+        remote.fetch(wanted)
+        remote.fetch(wanted)
 
-        assert (result.downloaded, result.already_present) == (0, 4)
-        assert stored.downloaded_data == []
+        assert sorted(stored.downloaded_data) == sorted(stored.paths[:2])
+        assert list(target_store.options.root.joinpath(".staging").iterdir()) == []
 
     def test_progress_is_logged(
         self, stored: Stored, target_store: Store, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.INFO, logger="flightdelay.databricks.restore")
+        remote = restore_state(target_store, stored.client).remote
+        caplog.clear()
 
-        restore_state(
-            target_store, stored.client, transfer=TransferOptions(progress_interval=2)
+        replace(remote, transfer=TransferOptions(progress_interval=2)).fetch(
+            stored.records
         )
 
         messages = [record.getMessage() for record in caplog.records]
-        assert messages[0].startswith("restoring state 1: 4 files, ")
-        assert messages[0].endswith(" MB to download")
-        assert messages[1:] == [
-            "downloaded 2 of 4 files",
-            "downloaded 4 of 4 files",
-            "restored state 1: 4 files downloaded, 0 already present",
-        ]
+        assert messages[0].startswith("fetching 4 stored files, ")
+        assert messages[1:] == ["downloaded 2 of 4 files", "downloaded 4 of 4 files"]
 
 
 class TestRefused:
@@ -147,37 +140,42 @@ class TestRefused:
             restore_state(target_store, state_client)
 
     @pytest.fixture
+    def remote(self, stored: Stored, target_store: Store) -> StateCopy:
+        copy = restore_state(target_store, stored.client).remote
+        return replace(copy, transfer=ONE_AT_A_TIME)
+
+    @pytest.fixture
     def failing_path(self, stored: Stored) -> str:
         path = stored.paths[1]
         stored.client.failures[path] = PermissionDenied(HOST)
         return path
 
-    def test_failed_download_is_reported_and_manifest_is_unchanged(
-        self, stored: Stored, target_store: Store, failing_path: str
+    def test_failed_download_is_reported(
+        self,
+        stored: Stored,
+        target_store: Store,
+        remote: StateCopy,
+        failing_path: str,
     ) -> None:
-        manifest = target_store.options.manifest_path.read_bytes()
-
         with pytest.raises(VolumeRequestError) as caught:
-            restore_state(target_store, stored.client, transfer=ONE_AT_A_TIME)
+            remote.fetch(stored.records)
 
         assert caught.value.action == VolumeAction.DOWNLOAD
         assert caught.value.path == failing_path
         assert HOST not in str(caught.value)
-        assert target_store.options.manifest_path.read_bytes() == manifest
         assert stored.downloaded_data == stored.paths[:2]
         assert list(target_store.options.root.joinpath(".staging").iterdir()) == []
 
-    def test_next_restore_reuses_the_placed_files(
-        self, stored: Stored, target_store: Store, failing_path: str
+    def test_next_fetch_reuses_the_placed_files(
+        self, stored: Stored, remote: StateCopy, failing_path: str
     ) -> None:
         with pytest.raises(VolumeRequestError):
-            restore_state(target_store, stored.client, transfer=ONE_AT_A_TIME)
+            remote.fetch(stored.records)
         del stored.client.failures[failing_path]
         stored.client.calls.clear()
 
-        result = restore_state(target_store, stored.client)
+        remote.fetch(stored.records)
 
-        assert (result.downloaded, result.already_present) == (3, 1)
         assert sorted(stored.downloaded_data) == sorted(stored.paths[1:])
 
     @pytest.fixture
@@ -186,15 +184,10 @@ class TestRefused:
         stored.client.add_file(path, bytes(len(stored.client.contents[path])))
         return stored
 
-    def test_damaged_file_is_refused_and_manifest_is_unchanged(
-        self, damaged: Stored, target_store: Store
-    ) -> None:
-        manifest = target_store.options.manifest_path.read_bytes()
-
+    def test_damaged_file_is_refused(self, damaged: Stored, remote: StateCopy) -> None:
         with pytest.raises(IntegrityError, match="checksum mismatch"):
-            restore_state(target_store, damaged.client, transfer=ONE_AT_A_TIME)
+            remote.fetch(damaged.records)
 
-        assert target_store.options.manifest_path.read_bytes() == manifest
         assert damaged.downloaded_data == damaged.paths[:1]
 
     @pytest.fixture
@@ -209,10 +202,10 @@ class TestRefused:
 
     @pytest.mark.usefixtures("nearly_full_disk")
     def test_too_little_space_stops_before_any_download(
-        self, stored: Stored, target_store: Store
+        self, stored: Stored, remote: StateCopy
     ) -> None:
         with pytest.raises(StorageSpaceError):
-            restore_state(target_store, stored.client)
+            remote.fetch(stored.records)
 
         assert stored.downloaded_data == []
 

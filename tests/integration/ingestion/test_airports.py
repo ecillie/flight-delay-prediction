@@ -222,6 +222,10 @@ class TestCollectors:
             "url": downloader.urls[0],
             "source_sha256": hashlib.sha256(downloader.payload).hexdigest(),
             "airport_codes": ["JFK"],
+            "flight_generations": {
+                item.partition_key: item.generation
+                for item in collected_flights.manifest.records(Dataset.FLIGHTS)
+            },
             "prior": {"provider": "legacy"},
         }
 

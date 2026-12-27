@@ -10,19 +10,17 @@ retried; readers continue using the previous committed generation.
 
 ## State between runs
 
-A new machine, such as a GitHub runner, starts empty. When Databricks is
-configured, `ingest` first restores the state from
-`/Volumes/workspace/default/raw_data/_state` and saves it after collecting. The
-notebooks do not read this folder, and the raw upload does not touch it.
+Every configured run starts empty. `ingest` first reads the list of saved files
+from `/Volumes/workspace/default/raw_data/_state` and saves new ones after
+collecting. The notebooks do not read this folder, and the raw upload does not
+touch it.
 
 The state holds the raw and cleaned files, and one numbered manifest per save in
 `manifests`. The highest number is the current state. Nothing in it is ever
 deleted, so it grows by up to about 100 MB a month.
 
-The stored state is the real copy. A computer with local data restores from it
-like any other machine. Partitions only it has are kept and saved, and for a
-partition both have, the stored version becomes current. No local file is
-deleted.
+The stored state is the only copy a normal run uses. Data in a local `data/`
+folder is neither read nor changed.
 
 The state is kept in Databricks because GitHub removes unused caches after
 7 days and keeps artifacts of a public repository for 90 days at most. The
@@ -47,12 +45,11 @@ job are held back. Run `ingest` again: it restores the newer state and collects
 what is still missing.
 
 After any other failed save, the upload and job still run, and the report
-exits 1. Run `ingest` again from the same machine, which still has the new data.
-If a later run on another machine reports that the volume holds a month it
-lacks, that is the month to save.
+exits 1. The new data is deleted with the temporary folder, so run `ingest`
+again to collect it from the source.
 
-The report has a `state` part with `restore` and `save`. Run
-`uv run flightdelay audit` to check every restored file against its checksum.
+The report has a `state` part with `restore` and `save`. Each downloaded file is
+checked against its checksum.
 
 ## Local backup and checks
 

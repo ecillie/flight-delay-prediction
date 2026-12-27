@@ -68,6 +68,7 @@ def find_extendable_record(
     record = store.manifest.get(partition)
     if record is None or record_covers_period(partition, record, through):
         return None
+    store.fetch((record,))
     try:
         audit_record(store, record)
     except IntegrityError as error:

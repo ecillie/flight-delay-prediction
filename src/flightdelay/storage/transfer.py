@@ -9,7 +9,7 @@ from flightdelay.storage.domain import Partition
 from flightdelay.storage.errors import IntegrityError
 from flightdelay.storage.policy import find_partition_violation
 from flightdelay.storage.schemas import FileInfo, PartitionRecord
-from flightdelay.storage.store import Store, record_is_current, writer_lock
+from flightdelay.storage.store import Store, writer_lock
 from flightdelay.storage.util import (
     file_hash,
     sync_directory,
@@ -93,11 +93,6 @@ def adopt_records(store: Store, records: Iterable[PartitionRecord]) -> None:
     incoming = tuple(records)
     with writer_lock(store.options):
         check_locations(store, incoming)
-        if not all(record_is_current(store, record) for record in incoming):
-            raise IntegrityError(
-                path=store.options.manifest_path,
-                reason="missing or modified partition files",
-            )
         for record in incoming:
             if store.manifest.get(record_partition(record)) != record:
                 store.manifest.commit(record)
