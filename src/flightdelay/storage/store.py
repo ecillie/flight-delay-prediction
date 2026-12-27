@@ -1,5 +1,6 @@
 import fcntl
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -46,6 +47,8 @@ from flightdelay.storage.util import (
     table_fingerprint,
     verify_written_file,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -308,4 +311,15 @@ def publish_locked(
         )
         store.manifest.commit(record)
     sync_directory(store.options.manifest_path.parent)
+    logger.debug(
+        "wrote %s/%s: %d rows",
+        partition.dataset,
+        partition.key,
+        record.rows,
+        extra={
+            "dataset": partition.dataset,
+            "partition": partition.key,
+            "rows": record.rows,
+        },
+    )
     return record

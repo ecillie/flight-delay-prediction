@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import IntEnum, StrEnum, auto
-from functools import reduce
+from functools import partial, reduce
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,10 +33,17 @@ from flightdelay.ingestion.common.run import (
 )
 from flightdelay.ingestion.on_time.backfill import collect_missing_flights
 from flightdelay.ingestion.weather.backfill import collect_missing_weather
+from flightdelay.log import (
+    LoggingParser,
+    add_debug_argument,
+    configure_from,
+    log_context,
+    run_logged,
+)
 from flightdelay.storage.domain import Dataset, Partition, StorageOptions
 from flightdelay.storage.store import Store, create_store
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("flightdelay.ingestion.run_all")
 
 
 class Source(StrEnum):
@@ -94,12 +101,13 @@ class Collection:
             Source.AIRPORTS: self.airports,
             Source.WEATHER: self.weather,
         }
-        try:
-            return handlers[source](run_range)
-        except Exception as error:
-            logger.exception("Failed to collect %s", source.label)
-            reason = f"{type(error).__name__}: {error}"
-            return RunReport(failed=(Failure(label=source.label, reason=reason),))
+        with log_context("ingestion", source.value):
+            try:
+                return handlers[source](run_range)
+            except Exception as error:
+                logger.exception("Failed to collect %s", source.label)
+                reason = f"{type(error).__name__}: {error}"
+                return RunReport(failed=(Failure(label=source.label, reason=reason),))
 
     def flights(self, run_range: RunRange) -> RunReport:
         return collect_missing_flights(self.store, self.downloader, run_range.months)
@@ -122,10 +130,11 @@ class Collection:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = LoggingParser(
         description="Collect every missing flight, airport and weather partition"
     )
     add_command_arguments(parser)
+    add_debug_argument(parser)
     return parser
 
 
@@ -143,10 +152,11 @@ def add_command_arguments(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    command = CommandOptions(**vars(parser.parse_args(argv)))
-    logging.basicConfig(level=logging.INFO)
+    arguments = vars(parser.parse_args(argv))
+    configure_from(arguments)
+    command = CommandOptions(**arguments)
     try:
-        return run_ingestion(command)
+        return run_logged(partial(run_ingestion, command), "ingest")
     except RunRangeError as error:
         parser.error(str(error))
 
@@ -190,7 +200,8 @@ def ingest_into(command: CommandOptions, run_range: RunRange, root: Path) -> int
     delivery = deliver_store(
         store, os.environ, restoration, collection_failed=report.has_failures
     )
-    print(json.dumps(report.as_dict | delivery.as_dict, indent=2))
+    summary = report.as_dict | delivery.as_dict
+    logger.info("%s", json.dumps(summary, indent=2), extra={"report": summary})
     failed = report.has_failures or delivery.has_failures
     return ExitCode.FAILURE if failed else ExitCode.SUCCESS
 

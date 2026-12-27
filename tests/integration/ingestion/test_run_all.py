@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from conftest import read_report
 
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
 from flightdelay.ingestion.common.run import RunRange, RunReport, create_run_range
@@ -218,7 +219,7 @@ class TestMain:
         root = str(complete_store.options.root)
         code = main(["--root", root, *JANUARY_ARGUMENTS])
         assert code == 0
-        assert json.loads(capsys.readouterr().out) == {
+        assert read_report(capsys) == {
             "collected": [],
             "already_complete": list(LABELS),
             "not_published": [],
@@ -249,7 +250,8 @@ class TestMain:
         root = str(tmp_path.joinpath("empty"))
         code = main(["--root", root, "--source", "weather", *JANUARY_ARGUMENTS])
         assert code == 1
-        failed = json.loads(capsys.readouterr().out)["failed"]
+        failed = read_report(capsys)["failed"]
+        assert isinstance(failed, list)
         assert [failure["label"] for failure in failed] == ["weather"]
 
     @pytest.mark.parametrize(

@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import zipfile
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -19,9 +21,27 @@ from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.schemas import WeatherResponse
 from flightdelay.ingestion.weather.transforms import prepare_weather_batches
+from flightdelay.log import LOG_DIR_VARIABLE, reset_logging
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
 from flightdelay.storage.schemas import flight_source_schema
 from flightdelay.storage.store import Store, create_store
+
+
+@pytest.fixture(autouse=True)
+def isolated_logs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Generator[None]:
+    monkeypatch.setenv(LOG_DIR_VARIABLE, str(tmp_path_factory.mktemp("logs")))
+    yield
+    reset_logging()
+
+
+def read_report(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
+    output = capsys.readouterr().err
+    reports = re.findall(
+        r"^\d\d:\d\d:\d\d INFO[^{\n]*(\{\n.*?^\})$", output, re.M | re.S
+    )
+    return json.loads(reports[-1])
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)

@@ -36,6 +36,7 @@ from flightdelay.databricks.state import (
     StateVersion,
     find_latest_number,
 )
+from flightdelay.log import log_context
 from flightdelay.storage.errors import (
     IntegrityError,
     StorageSpaceError,
@@ -204,7 +205,7 @@ def open_state(
         return Restoration(step=RestoreStep(status=StepStatus.FAILED, reason=reason))
     start = start_first_copy if first_copy else restore_stored_state
     try:
-        with silence_sdk_warnings():
+        with log_context("databricks", "restore"), silence_sdk_warnings():
             return start(store, create_client())
     except Exception as error:
         reason = describe_restore_failure(error)
@@ -215,7 +216,8 @@ def save_store(
     store: Store, files: StateFiles, after: StateVersion | None
 ) -> tuple[SaveStep, str | None]:
     try:
-        result = save_state(store, files, after=after)
+        with log_context("databricks", "save"):
+            result = save_state(store, files, after=after)
     except NewerStateError as error:
         reason = describe_failure(error)
         return SaveStep(status=StepStatus.FAILED, reason=reason), "save refused"
@@ -233,7 +235,8 @@ def save_store(
 
 def deliver_upload(store: Store, files: VolumeFiles) -> UploadStep:
     try:
-        result = upload_store(store, files)
+        with log_context("databricks", "upload"):
+            result = upload_store(store, files)
     except Exception as error:
         return UploadStep(status=StepStatus.FAILED, reason=describe_failure(error))
     return UploadStep(
@@ -266,7 +269,8 @@ def deliver_job(
     if isinstance(job_id, InvalidJobIdError):
         return JobStep(status=StepStatus.FAILED, reason=describe_failure(job_id))
     try:
-        run = start_job(jobs, job_id)
+        with log_context("databricks", "job"):
+            run = start_job(jobs, job_id)
     except Exception as error:
         return JobStep(status=StepStatus.FAILED, reason=describe_failure(error))
     return JobStep(status=StepStatus.DONE, run_id=run.run_id, url=run.url)

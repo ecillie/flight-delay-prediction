@@ -6,12 +6,19 @@ import pytest
 from flightdelay.cli import Command, build_parser
 
 COMMAND_FLAGS = {
-    Command.FLIGHTS: ("--root", "--year", "--month", "--force"),
-    Command.AIRPORTS: ("--root", "--force"),
-    Command.WEATHER: ("--root", "--year", "--airport", "--force"),
-    Command.COMPACT: ("--root", "--year", "--force"),
-    Command.AUDIT: ("--root",),
-    Command.INGEST: ("--source", "--root", "--from", "--until", "--first-copy"),
+    Command.FLIGHTS: ("--root", "--year", "--month", "--force", "--debug"),
+    Command.AIRPORTS: ("--root", "--force", "--debug"),
+    Command.WEATHER: ("--root", "--year", "--airport", "--force", "--debug"),
+    Command.COMPACT: ("--root", "--year", "--force", "--debug"),
+    Command.AUDIT: ("--root", "--debug"),
+    Command.INGEST: (
+        "--source",
+        "--root",
+        "--from",
+        "--until",
+        "--first-copy",
+        "--debug",
+    ),
 }
 FLAG_ARGUMENTS = {
     "--root": ("--root", "elsewhere"),
@@ -23,6 +30,7 @@ FLAG_ARGUMENTS = {
     "--from": ("--from", "2023-01"),
     "--until": ("--until", "2023-01"),
     "--first-copy": ("--first-copy",),
+    "--debug": ("--debug",),
 }
 FLAG_NAMES = {"--from": "start", "--until": "end", "--first-copy": "first_copy"}
 

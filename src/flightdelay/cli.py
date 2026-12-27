@@ -4,6 +4,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 
 import requests
@@ -26,11 +27,19 @@ from flightdelay.ingestion.run_all import (
     run_ingestion,
 )
 from flightdelay.ingestion.weather.services import collect_weather
+from flightdelay.log import (
+    LoggingParser,
+    add_debug_argument,
+    configure_from,
+    run_logged,
+)
 from flightdelay.storage.analytics import audit_store, compact_weather
 from flightdelay.storage.domain import Dataset, Partition, StorageOptions
 from flightdelay.storage.policy import find_partition_violation
 from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import Store, create_store
+
+logger = logging.getLogger("flightdelay.cli")
 
 
 class Command(StrEnum):
@@ -141,7 +150,7 @@ def find_option_violation(options: RunOptions) -> ValueError | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = LoggingParser(
         description="Collect and validate partitioned Parquet datasets"
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -168,23 +177,12 @@ def build_parser() -> argparse.ArgumentParser:
         Command.COMPACT,
     ):
         parsers[command].add_argument("--force", action="store_true")
+    for command_parser in parsers.values():
+        add_debug_argument(command_parser)
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    arguments = vars(parser.parse_args(argv))
-    command = Command(arguments.pop("command"))
-    if command == Command.INGEST:
-        logging.basicConfig(level=logging.INFO)
-        try:
-            return run_ingestion(CommandOptions(**arguments))
-        except RunRangeError as error:
-            parser.error(str(error))
-    options = RunOptions(command=command, **arguments)
-    if error := find_option_violation(options):
-        parser.error(str(error))
-    logging.basicConfig(level=logging.INFO)
+def run_command(options: RunOptions) -> int:
     store = create_store(StorageOptions(root=options.root))
     with requests.Session() as session:
         pipeline = Pipeline(
@@ -198,8 +196,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             Command.COMPACT: pipeline.compact,
             Command.AUDIT: pipeline.audit,
         }
-        print(json.dumps(handlers[options.command](options), indent=2))
+        summary = handlers[options.command](options)
+    logger.info("%s", json.dumps(summary, indent=2), extra={"report": summary})
     return ExitCode.SUCCESS
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    arguments = vars(parser.parse_args(argv))
+    configure_from(arguments)
+    command = Command(arguments.pop("command"))
+    if command == Command.INGEST:
+        try:
+            ingestion = partial(run_ingestion, CommandOptions(**arguments))
+            return run_logged(ingestion, command.value)
+        except RunRangeError as error:
+            parser.error(str(error))
+    options = RunOptions(command=command, **arguments)
+    if error := find_option_violation(options):
+        parser.error(str(error))
+    return run_logged(partial(run_command, options), command.value)
 
 
 if __name__ == "__main__":

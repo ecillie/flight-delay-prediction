@@ -1,4 +1,3 @@
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6,6 +5,7 @@ from typing import Self
 
 import pytest
 import requests
+from conftest import read_report
 
 from flightdelay.cli import main
 from flightdelay.ingestion.airports.services import collect_airports
@@ -61,7 +61,7 @@ class CommandLine:
 
     def run(self, command: str, *options: str) -> Outcome:
         code = main([command, "--root", str(self.root), *options])
-        return Outcome(code=code, printed=json.loads(self.capsys.readouterr().out))
+        return Outcome(code=code, printed=read_report(self.capsys))
 
 
 def summarize_stored(store: Store, partition: Partition, rows: int) -> Outcome:
