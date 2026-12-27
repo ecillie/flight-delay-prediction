@@ -9,7 +9,7 @@ from pathlib import Path
 import databricks.sdk
 import pytest
 import requests
-from conftest import FakeStateClient
+from conftest import FakeStateClient, read_report
 from databricks.sdk.errors import PermissionDenied
 from databricks.sdk.service.jobs import (
     Job,
@@ -164,7 +164,7 @@ class Ingest:
 
     def __call__(self, *options: str) -> Outcome:
         code = main(["ingest", "--root", str(self.root), *JANUARY, *options])
-        return Outcome(code=code, printed=json.loads(self.capsys.readouterr().out))
+        return Outcome(code=code, printed=read_report(self.capsys))
 
 
 def raw_uploads(files: FakeVolume) -> list[str]:

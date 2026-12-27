@@ -72,6 +72,6 @@ If the volume holds a month, a weather year or an airport list that the local
 store lacks, or a file in another layout, nothing is changed, the files are
 listed, and the job is not started.
 
-The printed report has a `databricks` part with the upload and the job, each
+The logged report has a `databricks` part with the upload and the job, each
 marked `done`, `skipped`, `held_back` or `failed`. After a failed collection, the
 complete data is still uploaded and the job is held back. Any failure exits 1.

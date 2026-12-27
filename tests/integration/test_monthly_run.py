@@ -1,6 +1,5 @@
 """The monthly run from the first stored copy to two clean machines."""
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +12,7 @@ from conftest import (
     FakeStateClient,
     FlightDownloader,
     PayloadDownloader,
+    read_report,
     zip_flights,
 )
 from databricks.sdk.errors import PermissionDenied
@@ -154,7 +154,7 @@ class Machine:
         code = main(["ingest", "--root", str(self.root), *options])
         return Outcome(
             code=code,
-            printed=json.loads(self.capsys.readouterr().out),
+            printed=read_report(self.capsys),
             addresses=tuple(self.web.addresses),
         )
 

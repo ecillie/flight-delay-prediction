@@ -8,6 +8,7 @@ from typing import Self
 import databricks.sdk
 import pytest
 import requests
+from conftest import read_report
 from databricks.sdk.errors import NotFound, PermissionDenied
 from databricks.sdk.service.files import DirectoryEntry
 from databricks.sdk.service.jobs import (
@@ -100,7 +101,7 @@ class CommandLine:
         options: Sequence[str],
     ) -> Outcome:
         code = entry([*prefix, "--root", str(self.root), *options])
-        return Outcome(code=code, printed=json.loads(self.capsys.readouterr().out))
+        return Outcome(code=code, printed=read_report(self.capsys))
 
     def ingest(self, *options: str) -> Outcome:
         return self.run(main, ["ingest"], [*JANUARY_ARGUMENTS, *options])
@@ -538,12 +539,17 @@ class TestDatabricksSteps:
         }
 
     @pytest.mark.usefixtures("workspace")
-    def test_logs_neither_the_link_nor_sdk_warnings(
+    def test_logs_the_link_only_in_the_report_and_no_sdk_warnings(
         self, command_line: CommandLine, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.INFO)
         command_line.ingest()
-        assert HOST not in caplog.text
+        others = [
+            record.getMessage()
+            for record in caplog.records
+            if not hasattr(record, "report")
+        ]
+        assert [message for message in others if HOST in message] == []
 
 
 class TestEntryPointOptions:
@@ -562,6 +568,7 @@ class TestEntryPointOptions:
         module = vars(run_all.build_parser().parse_args(arguments))
         assert parsed.pop("command") == "ingest"
         assert parsed == module
+        assert parsed.pop("debug") is False
         assert set(parsed) == set(asdict(CommandOptions()))
 
     @pytest.mark.parametrize(

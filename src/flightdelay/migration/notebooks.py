@@ -1,23 +1,33 @@
 import argparse
 import hashlib
 import json
+import logging
 import subprocess
 import sys
 from collections.abc import Sequence
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import partial
 from io import StringIO
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 
+from flightdelay.log import (
+    LoggingParser,
+    add_debug_argument,
+    configure_from,
+    run_logged,
+)
 from flightdelay.migration.domain import MigrationOptions
 from flightdelay.migration.errors import MigrationConflictError
 from flightdelay.migration.services import save_evidence
 from flightdelay.storage.domain import StorageOptions
 from flightdelay.storage.store import create_store
+
+logger = logging.getLogger("flightdelay.migration.notebooks")
 
 
 class ExitCode(IntEnum):
@@ -143,26 +153,33 @@ def apply_notebooks(options: NotebookOptions) -> list[dict[str, object]]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = LoggingParser(
         description="Prepare or apply parity-gated notebook connection changes"
     )
     parser.add_argument("--repository", type=Path, default=NotebookOptions().repository)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--verify-cell", type=int, choices=range(4))
+    add_debug_argument(parser)
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    options = NotebookOptions(**vars(build_parser().parse_args(argv)))
-    if options.verify_cell is not None:
-        print(json.dumps(execute_loading_cell(options), indent=2))
-        return ExitCode.SUCCESS
+def run_notebooks(options: NotebookOptions) -> int:
+    action = apply_notebooks
     if options.verify:
-        print(json.dumps(verify_notebooks(options), indent=2))
-        return ExitCode.SUCCESS
-    print(json.dumps(apply_notebooks(options), indent=2))
+        action = verify_notebooks
+    if options.verify_cell is not None:
+        action = execute_loading_cell
+    summary = action(options)
+    logger.info("%s", json.dumps(summary, indent=2), extra={"report": summary})
     return ExitCode.SUCCESS
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = vars(build_parser().parse_args(argv))
+    configure_from(arguments)
+    options = NotebookOptions(**arguments)
+    return run_logged(partial(run_notebooks, options), "notebooks")
 
 
 def execute_loading_cell(options: NotebookOptions) -> dict[str, object]:

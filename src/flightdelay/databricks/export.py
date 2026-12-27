@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -25,8 +26,14 @@ from databricks.sdk.service.sql import (
 
 from flightdelay.databricks.errors import LoginFailedError
 from flightdelay.databricks.settings import create_client, is_upload_enabled
+from flightdelay.log import (
+    LoggingParser,
+    add_debug_argument,
+    configure_from,
+    run_logged,
+)
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("flightdelay.databricks.export")
 
 PENDING = (StatementState.PENDING, StatementState.RUNNING)
 
@@ -203,13 +210,14 @@ def export_table(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = LoggingParser(
         description="Download a gold table into a local Parquet file"
     )
     defaults = ExportOptions()
     parser.add_argument("--table", default=defaults.table)
     parser.add_argument("--folder", type=Path, default=defaults.folder)
     parser.add_argument("--warehouse-id")
+    add_debug_argument(parser)
     return parser
 
 
@@ -219,12 +227,7 @@ def choose_warehouse(found: tuple[str, ...]) -> str:
     return found[0]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    options = ExportOptions(**vars(parser.parse_args(argv)))
-    logging.basicConfig(level=logging.INFO)
-    if not is_upload_enabled(os.environ):
-        parser.error("set DATABRICKS_HOST or DATABRICKS_CONFIG_PROFILE")
+def download_table(options: ExportOptions) -> int:
     try:
         client = create_client()
         warehouse_id = options.warehouse_id or choose_warehouse(
@@ -238,9 +241,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except (DatabricksError, requests.RequestException) as error:
         logger.error("download failed: %s", type(error).__name__)
+        logger.debug("download failed", exc_info=True)
         return 1
-    print(f"{rows} rows written to {options.target}")
+    logger.info(
+        "%d rows written to %s",
+        rows,
+        options.target,
+        extra={"rows": rows, "path": options.target},
+    )
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    arguments = vars(parser.parse_args(argv))
+    configure_from(arguments)
+    options = ExportOptions(**arguments)
+    if not is_upload_enabled(os.environ):
+        parser.error("set DATABRICKS_HOST or DATABRICKS_CONFIG_PROFILE")
+    return run_logged(partial(download_table, options), "export")
 
 
 if __name__ == "__main__":

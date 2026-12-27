@@ -29,6 +29,32 @@ uv run pytest
 uv build --wheel
 ```
 
+## Logs
+
+Each command logs to the terminal as text on stderr, and to
+`.logs/flightdelay-YYYY-MM-DD.log` in the folder you run it from. Git ignores
+`.logs/`. Set `FLIGHTDELAY_LOG_DIR` to write the files to another folder.
+
+The file holds one JSON object per line, with these fields:
+
+| Field | Holds |
+| --- | --- |
+| `time` | Local time with its UTC offset |
+| `level` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+| `service` | The part of the pipeline, such as `ingestion` or `databricks`; may be null |
+| `service_type` | The source or step, such as `flights` or `upload`; may be null |
+| `msg` | The message |
+| `run_id` | The same for every line from one run |
+| `logger`, `line` | The module and line that logged it |
+
+Some lines add fields of their own, such as `report`, `rows` or
+`duration_seconds`. An error logged with its traceback adds `error_type` and
+`traceback`. A rejected command line is filed as an `ERROR` with the
+`arguments` it was given.
+
+Reports go to the log, so a command writes nothing to stdout. Debug messages are
+always in the file and show on the terminal only with `--debug`.
+
 ## Where to look
 
 | For | Read |
