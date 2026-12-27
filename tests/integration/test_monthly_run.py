@@ -29,7 +29,7 @@ from databricks.sdk.service.jobs import (
 )
 
 from flightdelay.cli import main
-from flightdelay.databricks.state import StateOptions
+from flightdelay.databricks.state import StateOptions, read_latest_state
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
 from flightdelay.storage.schemas import PartitionRecord
@@ -40,7 +40,6 @@ NOTEBOOKS = (
     "02_silver_transformations",
     "03_gold_feature_engineering",
 )
-STATE = StateOptions().root
 MANIFESTS = StateOptions().manifests_path
 BTS = "https://www.transtats.bts.gov/PREZIP"
 AIRPORT_LIST = "https://davidmegginson.github.io/ourairports-data/airports.csv"
@@ -291,13 +290,24 @@ class TestSecondCleanMachine:
         assert second_run.printed["collected"] == []
 
     @pytest.mark.usefixtures("second_run")
-    def test_holds_the_same_partitions_and_legacy_rows(
-        self, computer: Machine, first_clean: Machine, second_clean: Machine
+    def test_keeps_legacy_rows_and_leaves_nothing_behind(
+        self,
+        workspace: FakeWorkspace,
+        computer: Machine,
+        first_clean: Machine,
+        second_clean: Machine,
     ) -> None:
-        assert set(second_clean.records()) == set(first_clean.records())
+        version = read_latest_state(workspace.files)
+        assert version is not None
+        legacy = {
+            record.partition_key: record.legacy_rows
+            for record in version.records
+            if record.dataset == Dataset.FLIGHTS
+        }
         assert computer.legacy_rows() == {"2023-01": 3}
-        assert second_clean.legacy_rows() == computer.legacy_rows() | {"2023-02": 0}
-        assert second_clean.audit() == 0
+        assert legacy == computer.legacy_rows() | {"2023-02": 0}
+        assert not first_clean.root.exists()
+        assert not second_clean.root.exists()
 
     @pytest.mark.usefixtures("second_run")
     def test_state_holds_two_manifests(self, workspace: FakeWorkspace) -> None:
@@ -312,13 +322,10 @@ class TestSecondCleanMachine:
 
 class TestFailedRestore:
     @pytest.mark.usefixtures("first_copy")
-    def test_one_failed_download_collects_nothing(
-        self, workspace: FakeWorkspace, computer: Machine, first_clean: Machine
+    def test_unreadable_state_collects_nothing(
+        self, workspace: FakeWorkspace, first_clean: Machine
     ) -> None:
-        flights = next(
-            record for record in computer.records() if record.dataset == Dataset.FLIGHTS
-        )
-        refused = f"{STATE}/{flights.raw.relative_path}"
+        refused = f"{MANIFESTS}/00000001.json"
         workspace.files.failures[refused] = PermissionDenied("refused")
         outcome = first_clean.ingest("--from", "2023-01", "--until", "2023-02")
         assert outcome.code == 1
@@ -326,4 +333,4 @@ class TestFailedRestore:
         assert "Databricks download failed" in str(outcome.printed["state"])
         assert outcome.printed["collected"] == []
         assert outcome.addresses == ()
-        assert first_clean.records() == ()
+        assert not first_clean.root.exists()

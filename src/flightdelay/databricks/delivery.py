@@ -41,7 +41,7 @@ from flightdelay.storage.errors import (
     StorageSpaceError,
     WriterBusyError,
 )
-from flightdelay.storage.store import Store
+from flightdelay.storage.store import RemoteCopy, Store
 
 REPORTED_BY_MESSAGE = (
     DamagedStateError,
@@ -74,8 +74,7 @@ class RestoreStep:
     status: StepStatus
     reason: str | None = None
     number: int | None = None
-    downloaded: int | None = None
-    already_present: int | None = None
+    partitions: int | None = None
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -98,6 +97,7 @@ class Restoration:
     client: WorkspaceClient | None = None
     step: RestoreStep | None = None
     version: StateVersion | None = None
+    remote: RemoteCopy | None = None
 
     @property
     def stopped(self) -> bool:
@@ -181,10 +181,11 @@ def restore_stored_state(store: Store, client: WorkspaceClient) -> Restoration:
     step = RestoreStep(
         status=StepStatus.DONE,
         number=result.version.number,
-        downloaded=result.downloaded,
-        already_present=result.already_present,
+        partitions=len(result.version.records),
     )
-    return Restoration(client=client, step=step, version=result.version)
+    return Restoration(
+        client=client, step=step, version=result.version, remote=result.remote
+    )
 
 
 def describe_restore_failure(error: Exception) -> str:

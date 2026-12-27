@@ -139,15 +139,13 @@ class TestRefusedFile:
         assert not transfer.target.resolve(info.relative_path).exists()
         assert transfer.target.options.manifest_path.read_bytes() == manifest
 
-    def test_one_missing_record_stops_every_commit(self, transfer: Transfer) -> None:
-        first = transfer.records[0]
-        transfer.place(first.raw)
-        transfer.place(first.cleaned)
+    def test_records_are_committed_without_their_files(
+        self, transfer: Transfer
+    ) -> None:
+        adopt_records(transfer.target, transfer.records)
 
-        with pytest.raises(IntegrityError, match="missing or modified"):
-            adopt_records(transfer.target, transfer.records)
-
-        assert transfer.target.manifest.records() == ()
+        assert transfer.target.manifest.records() == transfer.records
+        assert find_missing_files(transfer.target, transfer.records) != ()
 
     def test_busy_writer_is_reported(self, placed: Transfer) -> None:
         with writer_lock(placed.target.options), pytest.raises(WriterBusyError):

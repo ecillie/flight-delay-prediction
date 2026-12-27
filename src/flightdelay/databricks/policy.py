@@ -15,7 +15,7 @@ from flightdelay.storage.analytics import committed_records
 from flightdelay.storage.domain import Dataset, Partition
 from flightdelay.storage.errors import IntegrityError
 from flightdelay.storage.schemas import PartitionRecord
-from flightdelay.storage.store import Store, record_is_current
+from flightdelay.storage.store import Store
 
 
 def find_partition(path: str, options: VolumeOptions) -> Partition | None:
@@ -45,7 +45,7 @@ def find_partition(path: str, options: VolumeOptions) -> Partition | None:
 
 
 def get_wanted_file(store: Store, record: PartitionRecord) -> WantedFile:
-    if not record_is_current(store, record):
+    if not store.is_available(record):
         raise IntegrityError(
             path=store.options.manifest_path,
             reason="missing or modified partition files",

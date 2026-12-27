@@ -34,9 +34,14 @@ The service principal needs `USE CATALOG` on `workspace`, `USE SCHEMA` on
 
 ## Upload and job
 
+With Databricks configured, `ingest` keeps no data on your computer. It works in
+a temporary folder that is deleted when the run ends, so `--root` is not used. A
+saved partition is not collected again, and a saved file is downloaded only when
+a step has to read it. `--first-copy` is the exception: it reads `--root`.
+
 `uv run flightdelay ingest` and `python -m flightdelay.ingestion.run_all` do the
-same work. They restore the stored state, collect the data, save the state,
-upload the raw files of the whole local store to
+same work. They read the stored state, collect what it lacks, save the state,
+upload the raw files of the whole store to
 `/Volumes/workspace/default/raw_data`, then start one existing Databricks job
 and exit without waiting for it. Limits such as `--source` affect collection
 only; the upload always covers the whole store.

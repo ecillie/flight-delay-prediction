@@ -96,6 +96,17 @@ def list_volume_files(
     )
 
 
+def fetch_uploads(store: Store, uploads: tuple[WantedFile, ...]) -> None:
+    paths = {file.local_path for file in uploads}
+    store.fetch(
+        tuple(
+            record
+            for record in store.manifest.records()
+            if store.resolve(record.raw.relative_path) in paths
+        )
+    )
+
+
 def upload_files(
     files: VolumeFiles, uploads: tuple[WantedFile, ...], options: VolumeOptions
 ) -> None:
@@ -136,6 +147,7 @@ def upload_store(
     plan = plan_volume_changes(wanted, list_volume_files(files, settings), settings)
     if len(plan.blockers) > 0:
         raise VolumeBlockedError(blockers=plan.blockers)
+    fetch_uploads(store, plan.uploads)
     upload_files(files, plan.uploads, settings)
     delete_files(files, plan.deletions, settings)
     differing = find_differing_paths(wanted, list_volume_files(files, settings))

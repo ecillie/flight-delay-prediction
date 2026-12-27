@@ -25,7 +25,7 @@ from flightdelay.databricks.state import (
 )
 from flightdelay.storage.errors import IntegrityError
 from flightdelay.storage.schemas import FileInfo, PartitionRecord
-from flightdelay.storage.store import Store, record_is_current
+from flightdelay.storage.store import Store
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +172,7 @@ def save_state(
         return SaveResult(
             version=after, uploaded=0, already_present=2 * len(records), added=False
         )
-    if not all(record_is_current(store, record) for record in records):
+    if not all(store.is_available(record) for record in records):
         raise IntegrityError(
             path=store.options.manifest_path,
             reason="missing or modified partition files",

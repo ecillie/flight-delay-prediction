@@ -4,16 +4,19 @@ import argparse
 import json
 import logging
 import os
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import date
 from enum import IntEnum, StrEnum, auto
 from functools import reduce
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import requests
 
 from flightdelay.databricks.delivery import deliver_store, open_state
+from flightdelay.databricks.settings import is_upload_enabled
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import (
     Downloader,
@@ -159,8 +162,26 @@ def collect_sources(
 
 def run_ingestion(command: CommandOptions) -> int:
     run_range = create_run_range(command.start, command.end, date.today())
-    store = create_store(StorageOptions(root=command.root))
+    with open_workspace(command, os.environ) as root:
+        return ingest_into(command, run_range, root)
+
+
+@contextmanager
+def open_workspace(
+    command: CommandOptions, environ: Mapping[str, str]
+) -> Generator[Path]:
+    if command.first_copy or not is_upload_enabled(environ):
+        yield command.root
+        return
+    with TemporaryDirectory(prefix="flightdelay-") as folder:
+        logger.info("Using a temporary folder; it is deleted when the run ends")
+        yield Path(folder)
+
+
+def ingest_into(command: CommandOptions, run_range: RunRange, root: Path) -> int:
+    store = create_store(StorageOptions(root=root))
     restoration = open_state(store, os.environ, first_copy=command.first_copy)
+    store = replace(store, remote=restoration.remote)
     report = (
         RunReport()
         if restoration.stopped
