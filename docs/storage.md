@@ -76,6 +76,17 @@ A normal run does not download the gold table. To copy it here, run:
 uv run --env-file .env python -m flightdelay.databricks.export
 ```
 
-It writes `data/gold/flight_features.parquet` and replaces that file only after
-every row has arrived. `--table` picks another table, `--folder` another folder,
-and `--warehouse-id` a SQL warehouse when the workspace has more than one.
+The warehouse writes the table as compressed Parquet into the
+`workspace.gold.exports` volume, and the command downloads those files into
+`data/gold/flight_features/`. Read the folder as one table:
+
+```python
+import pyarrow.parquet as pq
+
+table = pq.read_table("data/gold/flight_features", columns=["origin", "dest"])
+```
+
+Run the same command again to resume an interrupted download. It does nothing
+when your copy already matches the table. The previous copy stays until the new
+one is complete. `--table` picks another table, `--folder` another folder, and
+`--warehouse-id` a SQL warehouse when the workspace has more than one.

@@ -1,25 +1,24 @@
-"""Download a gold table into one local Parquet file, only when run by hand."""
+"""Download a gold table as compressed Parquet files, only when run by hand."""
 
 import argparse
 import logging
 import os
 import re
+import shutil
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 import requests
-from databricks.sdk.errors import DatabricksError
+from databricks.sdk.errors import DatabricksError, NotFound
+from databricks.sdk.service.files import DirectoryEntry
 from databricks.sdk.service.sql import (
-    Disposition,
     ExecuteStatementRequestOnWaitTimeout,
-    Format,
-    ResultData,
     StatementResponse,
     StatementState,
 )
@@ -45,22 +44,24 @@ class Statements(Protocol):
         statement: str,
         warehouse_id: str,
         *,
-        disposition: Disposition | None = None,
-        format: Format | None = None,
         on_wait_timeout: ExecuteStatementRequestOnWaitTimeout | None = None,
         wait_timeout: str | None = None,
     ) -> StatementResponse: ...
 
     def get_statement(self, statement_id: str) -> StatementResponse: ...
 
-    def get_statement_result_chunk_n(
-        self, statement_id: str, chunk_index: int
-    ) -> ResultData: ...
-
 
 @runtime_checkable
-class Fetch(Protocol):
-    def __call__(self, url: str) -> bytes: ...
+class ExportFiles(Protocol):
+    def list_directory_contents(
+        self, directory_path: str
+    ) -> Iterable[DirectoryEntry]: ...
+
+    def download_to(self, file_path: str, destination: str) -> object: ...
+
+    def delete(self, file_path: str) -> None: ...
+
+    def delete_directory(self, directory_path: str) -> None: ...
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -68,18 +69,38 @@ class ExportOptions:
     warehouse_id: str | None = None
     table: str = "workspace.gold.flight_features"
     folder: Path = Path("data/gold")
+    volume: str = "workspace.gold.exports"
     poll_seconds: float = 5.0
+    workers: int = 4
+
+    @property
+    def name(self) -> str:
+        return self.table.rpartition(".")[2]
 
     @property
     def target(self) -> Path:
-        return self.folder.joinpath(f"{self.table.rpartition('.')[2]}.parquet")
+        return self.folder.joinpath(self.name)
+
+    @property
+    def remote_folder(self) -> str:
+        return f"/Volumes/{self.volume.replace('.', '/')}/{self.name}"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
-class QueryResult:
-    statement_id: str
-    chunks: int
-    rows: int
+class Warehouse:
+    statements: Statements
+    warehouse_id: str
+    poll_seconds: float
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class RemoteFile:
+    path: str
+    size_bytes: int
+
+    @property
+    def name(self) -> str:
+        return self.path.rpartition("/")[2]
 
 
 class ExportError(Exception):
@@ -113,16 +134,6 @@ class WarehouseChoiceError(ExportError):
         self.found = found
 
 
-@dataclass(slots=True, kw_only=True, frozen=True)
-class LinkFetch:
-    timeout_seconds: float = 300.0
-
-    def __call__(self, url: str) -> bytes:
-        response = requests.get(url, timeout=self.timeout_seconds)
-        response.raise_for_status()
-        return response.content
-
-
 def find_table_violation(table: str) -> TableNameError | None:
     if re.fullmatch(r"\w+\.\w+\.\w+", table):
         return None
@@ -140,78 +151,160 @@ def describe_query_failure(response: StatementResponse) -> str:
     return f"state {find_state(response)}"
 
 
-def run_query(
-    statements: Statements, warehouse_id: str, options: ExportOptions
-) -> QueryResult:
-    response = statements.execute_statement(
-        f"SELECT * FROM {options.table}",
-        warehouse_id,
-        disposition=Disposition.EXTERNAL_LINKS,
-        format=Format.ARROW_STREAM,
+def run_statement(warehouse: Warehouse, statement: str, table: str) -> list[list[str]]:
+    response = warehouse.statements.execute_statement(
+        statement,
+        warehouse.warehouse_id,
         on_wait_timeout=ExecuteStatementRequestOnWaitTimeout.CONTINUE,
         wait_timeout="50s",
     )
     statement_id = response.statement_id
     while statement_id is not None and find_state(response) in PENDING:
-        time.sleep(options.poll_seconds)
-        response = statements.get_statement(statement_id)
-    manifest = response.manifest
-    succeeded = find_state(response) == StatementState.SUCCEEDED
-    if statement_id is None or manifest is None or not succeeded:
+        time.sleep(warehouse.poll_seconds)
+        response = warehouse.statements.get_statement(statement_id)
+    if find_state(response) != StatementState.SUCCEEDED:
         detail = describe_query_failure(response)
-        raise QueryFailedError(table=options.table, detail=detail)
-    return QueryResult(
-        statement_id=statement_id,
-        chunks=manifest.total_chunk_count or 0,
-        rows=manifest.total_row_count or 0,
+        raise QueryFailedError(table=table, detail=detail)
+    if response.result is None:
+        return []
+    return response.result.data_array or []
+
+
+def find_version(warehouse: Warehouse, table: str) -> tuple[int, str]:
+    statement = f"DESCRIBE HISTORY {table} LIMIT 1"
+    version, timestamp = run_statement(warehouse, statement, table)[0][:2]
+    return int(version), f"v{version}-{re.sub(r'[^0-9]', '', timestamp)}"
+
+
+def list_entries(files: ExportFiles, path: str) -> tuple[DirectoryEntry, ...]:
+    try:
+        return tuple(files.list_directory_contents(path))
+    except NotFound:
+        return ()
+
+
+def delete_tree(files: ExportFiles, path: str) -> None:
+    for entry in list_entries(files, path):
+        child = (entry.path or "").rstrip("/")
+        if entry.is_directory:
+            delete_tree(files, child)
+            continue
+        files.delete(child)
+    files.delete_directory(path)
+
+
+def write_export(
+    warehouse: Warehouse, files: ExportFiles, options: ExportOptions
+) -> tuple[str, int, tuple[RemoteFile, ...]]:
+    table = options.table
+    version, label = find_version(warehouse, table)
+    source = f"{table} VERSION AS OF {version}"
+    count = run_statement(warehouse, f"SELECT COUNT(*) FROM {source}", table)
+    remote = f"{options.remote_folder}/{label}"
+    entries = list_entries(files, remote)
+    if not any((entry.path or "").endswith("/_SUCCESS") for entry in entries):
+        logger.info("writing %s to %s", table, remote)
+        run_statement(warehouse, f"CREATE VOLUME IF NOT EXISTS {options.volume}", table)
+        run_statement(
+            warehouse,
+            f"INSERT OVERWRITE DIRECTORY '{remote}' USING PARQUET "
+            f"OPTIONS (compression 'zstd') SELECT * FROM {source}",
+            table,
+        )
+        entries = list_entries(files, remote)
+    parts = tuple(
+        RemoteFile(path=entry.path or "", size_bytes=entry.file_size or 0)
+        for entry in entries
+        if (entry.path or "").endswith(".parquet")
+    )
+    return label, int(count[0][0]), parts
+
+
+def is_downloaded(file: RemoteFile, folders: tuple[Path, ...]) -> Path | None:
+    candidates = (folder.joinpath(file.name) for folder in folders)
+    return next(
+        (
+            path
+            for path in candidates
+            if path.is_file() and path.stat().st_size == file.size_bytes
+        ),
+        None,
     )
 
 
-def read_tables(
-    statements: Statements, fetch: Fetch, result: QueryResult
-) -> Iterator[pa.Table]:
-    for index in range(result.chunks):
-        chunk = statements.get_statement_result_chunk_n(result.statement_id, index)
-        links = (link.external_link for link in chunk.external_links or ())
-        for url in filter(None, links):
-            yield pa.ipc.open_stream(fetch(url)).read_all()
-        logger.info("downloaded chunk %d of %d", index + 1, result.chunks)
+def download_file(files: ExportFiles, file: RemoteFile, staging: Path) -> None:
+    partial_path = staging.joinpath(f"{file.name}.partial")
+    files.download_to(file.path, str(partial_path))
+    os.replace(partial_path, staging.joinpath(file.name))
 
 
-def write_tables(tables: Iterator[pa.Table], path: Path) -> int:
-    first = next(tables, None)
-    if first is None:
-        return 0
-    rows = first.num_rows
-    with pq.ParquetWriter(path, first.schema, compression="zstd") as writer:
-        writer.write_table(first)
-        for table in tables:
-            writer.write_table(table)
-            rows += table.num_rows
-    return rows
+def download_parts(
+    files: ExportFiles,
+    parts: tuple[RemoteFile, ...],
+    staging: Path,
+    workers: int,
+) -> None:
+    missing = tuple(file for file in parts if not is_downloaded(file, (staging,)))
+    logger.info(
+        "downloading %d of %d files, %.1f MB",
+        len(missing),
+        len(parts),
+        sum(file.size_bytes for file in missing) / 1_000_000,
+    )
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(download_file, files, file, staging) for file in missing]
+        for done, future in enumerate(as_completed(futures), start=1):
+            future.result()
+            logger.info("downloaded %d of %d files", done, len(missing))
 
 
 def export_table(
-    statements: Statements, fetch: Fetch, warehouse_id: str, options: ExportOptions
+    statements: Statements,
+    files: ExportFiles,
+    warehouse_id: str,
+    options: ExportOptions,
 ) -> int:
     if violation := find_table_violation(options.table):
         raise violation
-    result = run_query(statements, warehouse_id, options)
-    options.folder.mkdir(parents=True, exist_ok=True)
-    partial = options.target.with_suffix(".partial")
-    try:
-        rows = write_tables(read_tables(statements, fetch, result), partial)
-        if rows != result.rows or rows == 0:
-            raise RowCountError(expected=result.rows, written=rows)
-        os.replace(partial, options.target)
-    finally:
-        partial.unlink(missing_ok=True)
-    return rows
+    warehouse = Warehouse(
+        statements=statements,
+        warehouse_id=warehouse_id,
+        poll_seconds=options.poll_seconds,
+    )
+    label, expected, parts = write_export(warehouse, files, options)
+    names = {file.name for file in parts}
+    held = tuple(options.target.glob("*.parquet"))
+    current = {path.name for path in held} == names and all(
+        is_downloaded(file, (options.target,)) for file in parts
+    )
+    if current and parts:
+        logger.info("%s is already up to date", options.target)
+        return expected
+    staging = options.folder.joinpath(f".{options.name}-{label}")
+    for stale in options.folder.glob(f".{options.name}-*"):
+        if stale != staging:
+            shutil.rmtree(stale)
+    staging.mkdir(parents=True, exist_ok=True)
+    download_parts(files, parts, staging, options.workers)
+    written = sum(pq.read_metadata(staging.joinpath(name)).num_rows for name in names)
+    if written != expected or written == 0:
+        shutil.rmtree(staging)
+        raise RowCountError(expected=expected, written=written)
+    for leftover in staging.glob("*.partial"):
+        leftover.unlink()
+    if options.target.exists():
+        shutil.rmtree(options.target)
+    os.replace(staging, options.target)
+    for entry in list_entries(files, options.remote_folder):
+        old = (entry.path or "").rstrip("/")
+        if entry.is_directory and not old.endswith(f"/{label}"):
+            delete_tree(files, old)
+    return written
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = LoggingParser(
-        description="Download a gold table into a local Parquet file"
+        description="Download a gold table as compressed Parquet files"
     )
     defaults = ExportOptions()
     parser.add_argument("--table", default=defaults.table)
@@ -234,17 +327,17 @@ def download_table(options: ExportOptions) -> int:
             tuple(item.id for item in client.warehouses.list() if item.id)
         )
         rows = export_table(
-            client.statement_execution, LinkFetch(), warehouse_id, options
+            client.statement_execution, client.files, warehouse_id, options
         )
     except (ExportError, LoginFailedError) as error:
         logger.error("%s", error)
         return 1
     except (DatabricksError, requests.RequestException) as error:
-        logger.error("download failed: %s", type(error).__name__)
+        logger.error("download failed: %s; run again to resume", type(error).__name__)
         logger.debug("download failed", exc_info=True)
         return 1
     logger.info(
-        "%d rows written to %s",
+        "%d rows in %s",
         rows,
         options.target,
         extra={"rows": rows, "path": options.target},

@@ -1,15 +1,16 @@
-"""Downloading a gold table into a local Parquet file."""
+"""Downloading a gold table as Parquet files from an export volume."""
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from databricks.sdk.errors import NotFound
+from databricks.sdk.service.files import DirectoryEntry
 from databricks.sdk.service.sql import (
-    ExternalLink,
     ResultData,
-    ResultManifest,
     StatementResponse,
     StatementState,
     StatementStatus,
@@ -24,88 +25,172 @@ from flightdelay.databricks.export import (
 )
 
 
-def encode_stream(values: list[int]) -> bytes:
-    table = pa.table({"flight": values})
+def encode_part(values: list[int]) -> bytes:
     sink = pa.BufferOutputStream()
-    with pa.ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
+    pq.write_table(pa.table({"flight": values}), sink)
     return sink.getvalue().to_pybytes()
 
 
-@dataclass(slots=True, kw_only=True, frozen=True)
+@dataclass(slots=True, kw_only=True)
+class FakeFiles:
+    contents: dict[str, bytes] = field(default_factory=dict)
+    downloads: list[str] = field(default_factory=list)
+    refused: set[str] = field(default_factory=set)
+
+    def list_directory_contents(self, directory_path: str) -> list[DirectoryEntry]:
+        prefix = f"{directory_path}/"
+        inside = [path for path in self.contents if path.startswith(prefix)]
+        if not inside:
+            raise NotFound("no directory")
+        children = sorted({path.removeprefix(prefix).split("/")[0] for path in inside})
+        return [
+            DirectoryEntry(
+                path=f"{prefix}{child}",
+                is_directory=f"{prefix}{child}" not in self.contents,
+                file_size=len(self.contents.get(f"{prefix}{child}", b"")),
+            )
+            for child in children
+        ]
+
+    def download_to(self, file_path: str, destination: str) -> None:
+        if file_path.rpartition("/")[2] in self.refused:
+            raise NotFound("gone")
+        self.downloads.append(file_path)
+        Path(destination).write_bytes(self.contents[file_path])
+
+    def delete(self, file_path: str) -> None:
+        del self.contents[file_path]
+
+    def delete_directory(self, directory_path: str) -> None:
+        return None
+
+
+@dataclass(slots=True, kw_only=True)
 class FakeStatements:
-    chunks: int = 2
-    total_rows: int = 4
+    files: FakeFiles
+    version: int = 3
+    rows: int = 4
     state: StatementState = StatementState.SUCCEEDED
+    writes: int = 0
 
     def execute_statement(
         self, statement: str, warehouse_id: str, **settings: object
     ) -> StatementResponse:
+        data: list[list[str]] = []
+        if statement.startswith("DESCRIBE HISTORY"):
+            data = [[str(self.version), "2026-12-26T00:00:00Z"]]
+        if statement.startswith("SELECT COUNT"):
+            data = [[str(self.rows)]]
+        if found := re.match(r"INSERT OVERWRITE DIRECTORY '([^']+)'", statement):
+            self.writes += 1
+            folder = found[1]
+            self.files.contents |= {
+                f"{folder}/_SUCCESS": b"",
+                f"{folder}/part-0-{self.version}.parquet": encode_part([0, 1]),
+                f"{folder}/part-1-{self.version}.parquet": encode_part([2, 3]),
+            }
         return StatementResponse(
             statement_id="one",
-            status=StatementStatus(state=StatementState.PENDING),
+            status=StatementStatus(state=self.state),
+            result=ResultData(data_array=data),
         )
 
     def get_statement(self, statement_id: str) -> StatementResponse:
-        return StatementResponse(
-            statement_id=statement_id,
-            status=StatementStatus(state=self.state),
-            manifest=ResultManifest(
-                total_chunk_count=self.chunks, total_row_count=self.total_rows
-            ),
-        )
-
-    def get_statement_result_chunk_n(
-        self, statement_id: str, chunk_index: int
-    ) -> ResultData:
-        return ResultData(external_links=[ExternalLink(external_link=f"{chunk_index}")])
+        return StatementResponse(statement_id=statement_id)
 
 
-def fetch_chunk(url: str) -> bytes:
-    start = int(url) * 2
-    return encode_stream([start, start + 1])
+@pytest.fixture
+def options(tmp_path: Path) -> ExportOptions:
+    return ExportOptions(folder=tmp_path, poll_seconds=0, workers=1)
+
+
+@pytest.fixture
+def files() -> FakeFiles:
+    return FakeFiles()
+
+
+@pytest.fixture
+def statements(files: FakeFiles) -> FakeStatements:
+    return FakeStatements(files=files)
 
 
 class TestExportTable:
-    @pytest.fixture
-    def options(self, tmp_path: Path) -> ExportOptions:
-        return ExportOptions(folder=tmp_path, poll_seconds=0)
+    def run(self, statements: FakeStatements, options: ExportOptions) -> list[int]:
+        export_table(statements, statements.files, "w", options)
+        table = pq.read_table(options.target)
+        return sorted(table["flight"].to_pylist())
 
-    def test_every_chunk_lands_in_one_file(self, options: ExportOptions) -> None:
-        rows = export_table(FakeStatements(), fetch_chunk, "w", options)
-
-        assert rows == 4
-        assert pq.read_table(options.target)["flight"].to_pylist() == [0, 1, 2, 3]
-        assert list(options.folder.iterdir()) == [options.target]
-
-    @pytest.mark.parametrize(
-        ("statements", "error"),
-        [
-            pytest.param(FakeStatements(total_rows=5), RowCountError, id="short"),
-            pytest.param(FakeStatements(chunks=0, total_rows=0), RowCountError, id="0"),
-            pytest.param(
-                FakeStatements(state=StatementState.FAILED),
-                QueryFailedError,
-                id="query",
-            ),
-        ],
-    )
-    def test_a_failure_keeps_the_previous_file(
-        self,
-        options: ExportOptions,
-        statements: FakeStatements,
-        error: type[Exception],
+    def test_every_part_lands_in_the_table_folder(
+        self, statements: FakeStatements, options: ExportOptions
     ) -> None:
-        options.target.write_bytes(b"previous")
-
-        with pytest.raises(error):
-            export_table(statements, fetch_chunk, "w", options)
-
-        assert options.target.read_bytes() == b"previous"
+        assert self.run(statements, options) == [0, 1, 2, 3]
         assert list(options.folder.iterdir()) == [options.target]
 
-    def test_a_table_name_cannot_carry_sql(self, tmp_path: Path) -> None:
+    def test_unchanged_table_is_neither_written_nor_downloaded_again(
+        self, statements: FakeStatements, options: ExportOptions
+    ) -> None:
+        self.run(statements, options)
+        statements.files.downloads.clear()
+
+        self.run(statements, options)
+
+        assert statements.writes == 1
+        assert statements.files.downloads == []
+
+    def test_new_version_replaces_local_and_volume_files(
+        self, statements: FakeStatements, options: ExportOptions
+    ) -> None:
+        self.run(statements, options)
+        statements.version = 4
+
+        self.run(statements, options)
+
+        assert sorted(path.name for path in options.target.iterdir()) == [
+            "part-0-4.parquet",
+            "part-1-4.parquet",
+        ]
+        assert all("/v4-" in path for path in statements.files.contents)
+
+    def test_interrupted_download_resumes(
+        self, statements: FakeStatements, options: ExportOptions
+    ) -> None:
+        statements.files.refused.add("part-1-3.parquet")
+        with pytest.raises(NotFound):
+            self.run(statements, options)
+        statements.files.refused.clear()
+        statements.files.downloads.clear()
+
+        assert self.run(statements, options) == [0, 1, 2, 3]
+        assert [path[-16:] for path in statements.files.downloads] == [
+            "part-1-3.parquet"
+        ]
+
+    def test_short_export_keeps_the_previous_table(
+        self, statements: FakeStatements, options: ExportOptions
+    ) -> None:
+        self.run(statements, options)
+        statements.version, statements.rows = 4, 5
+
+        with pytest.raises(RowCountError):
+            self.run(statements, options)
+
+        assert sorted(path.name for path in options.target.iterdir()) == [
+            "part-0-3.parquet",
+            "part-1-3.parquet",
+        ]
+
+    def test_failed_query_is_reported(
+        self, statements: FakeStatements, options: ExportOptions
+    ) -> None:
+        statements.state = StatementState.FAILED
+
+        with pytest.raises(QueryFailedError):
+            self.run(statements, options)
+
+    def test_a_table_name_cannot_carry_sql(
+        self, statements: FakeStatements, tmp_path: Path
+    ) -> None:
         options = ExportOptions(table="a.b.c; DROP", folder=tmp_path)
 
         with pytest.raises(TableNameError):
-            export_table(FakeStatements(), fetch_chunk, "w", options)
+            self.run(statements, options)
