@@ -72,6 +72,13 @@ it. Other tasks in the job are ignored. If the job does not meet this, it is not
 started. The gold notebook saves `workspace.gold.flight_features`, one row per
 flight.
 
+The job's bronze step reads flights from the shared volume, in
+`/Volumes/workspace/raw/bts/on_time`, not from the uploaded files. Whoever the
+job runs as needs `USE CATALOG` on `workspace`, `USE SCHEMA` on `workspace.raw`
+and `READ VOLUME` on `workspace.raw.bts`. Before the job runs, the shared months
+must hold every month from 2023 on: the step replaces `workspace.bronze.flights`
+with the months published there and does not check for gaps.
+
 The upload sends only the files the manifest names. For weather, that is the
 yearly compacted file when it is current, otherwise that year's airport files.
 A file already in the volume with the same size is not sent again. After the
