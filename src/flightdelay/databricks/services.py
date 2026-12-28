@@ -79,11 +79,7 @@ def walk_folder(
 def list_volume_files(
     files: VolumeFiles, options: VolumeOptions
 ) -> tuple[RemoteFile, ...]:
-    folders = (
-        options.flights_folder,
-        options.weather_folder,
-        options.airports_folder,
-    )
+    folders = (options.weather_folder, options.airports_folder)
     return tuple(
         RemoteFile(
             path=(entry.path or "").removeprefix(f"{options.root}/"),

@@ -30,11 +30,12 @@ from flightdelay.databricks.services import (
     upload_store,
 )
 from flightdelay.ingestion.airports.services import collect_airports
+from flightdelay.storage.domain import Dataset
 from flightdelay.storage.store import Store
 
 ROOT = VolumeOptions().root
 HOST = "https://secret-workspace.cloud.databricks.com"
-OLD_FLIGHTS = f"{ROOT}/flights/year=2023/month=01/old.parquet"
+OLD_WEATHER = f"{ROOT}/weather/year=2023/compacted/old.parquet"
 OLD_AIRPORTS = f"{ROOT}/airports/old.parquet"
 
 
@@ -127,6 +128,21 @@ def published_store(
 
 
 @pytest.fixture
+def weather_and_airports_store(
+    published_weather: Store,
+    airport_downloader: PayloadDownloader,
+    shared_folder: SharedFolder,
+) -> Store:
+    collect_airports(published_weather, airport_downloader, shared_folder.open)
+    return published_weather
+
+
+@pytest.fixture(params=["published_store", "weather_and_airports_store"])
+def either_store(request: pytest.FixtureRequest) -> Store:
+    return request.getfixturevalue(request.param)
+
+
+@pytest.fixture
 def wanted(published_store: Store) -> tuple[WantedFile, ...]:
     return list_wanted_files(published_store)
 
@@ -143,7 +159,7 @@ def volume() -> FakeFiles:
 
 @pytest.fixture
 def outdated_volume(volume: FakeFiles) -> FakeFiles:
-    volume.add_file(OLD_FLIGHTS)
+    volume.add_file(OLD_WEATHER)
     volume.add_file(OLD_AIRPORTS)
     return volume
 
@@ -202,12 +218,66 @@ class TestUpload:
         assert volume.sizes == expected | outside
 
 
+class TestFlightFiles:
+    on_volume = {
+        f"{ROOT}/flights/year=2023/month=01/old.parquet": 3,
+        f"{ROOT}/flights/year=2019/month=12/old.parquet": 4,
+        f"{ROOT}/flights/year=2023/old.parquet": 5,
+        f"{ROOT}/flights/old.parquet": 6,
+        f"{ROOT}/flights/notes.csv": 7,
+    }
+
+    def test_flight_records_upload_no_flight_file(
+        self, published_store: Store, volume: FakeFiles
+    ) -> None:
+        upload_store(published_store, volume)
+
+        assert published_store.manifest.records(Dataset.FLIGHTS)
+        assert volume.sizes
+        assert [path for path in volume.sizes if "/flights/" in path] == []
+
+    def test_files_on_the_volume_are_kept_and_do_not_block(
+        self, either_store: Store, volume: FakeFiles
+    ) -> None:
+        for path, size in self.on_volume.items():
+            volume.add_file(path, size)
+
+        result = upload_store(either_store, volume)
+
+        assert self.on_volume.items() <= volume.sizes.items()
+        assert [path for _, path in volume.changes if "/flights/" in path] == []
+        assert result.uploaded > 0
+        assert result.deleted == 0
+
+    @pytest.mark.parametrize("layer", ["raw", "cleaned"])
+    @pytest.mark.parametrize("damage", ["missing", "modified"])
+    def test_damaged_local_file_does_not_stop_the_upload(
+        self,
+        published_store: Store,
+        volume: FakeFiles,
+        expected: dict[str, int],
+        layer: str,
+        damage: str,
+    ) -> None:
+        record = published_store.manifest.records(Dataset.FLIGHTS)[0]
+        info = record.raw if layer == "raw" else record.cleaned
+        path = published_store.resolve(info.relative_path)
+        if damage == "missing":
+            path.unlink()
+        if damage == "modified":
+            path.write_bytes(b"changed")
+
+        upload_store(published_store, volume)
+
+        assert volume.sizes == expected
+
+
 class TestBlocked:
     def test_every_blocker_is_reported_and_nothing_changes(
         self, published_store: Store, outdated_volume: FakeFiles
     ) -> None:
         outdated_volume.add_file(f"{ROOT}/airports/notes.csv")
-        outdated_volume.add_file(f"{ROOT}/flights/year=2023/month=02/old.parquet")
+        outdated_volume.add_file(f"{ROOT}/weather/year=2022/compacted/old.parquet")
         before = dict(outdated_volume.sizes)
 
         with pytest.raises(VolumeBlockedError) as caught:
@@ -219,7 +289,7 @@ class TestBlocked:
                 reason=BlockerReason.PATH_FITS_NO_PARTITION,
             ),
             Blocker(
-                path="flights/year=2023/month=02/old.parquet",
+                path="weather/year=2022/compacted/old.parquet",
                 reason=BlockerReason.PARTITION_NOT_IN_STORE,
             ),
         )
@@ -265,7 +335,7 @@ class TestFailedCall:
         assert type(error).__name__ in str(caught.value)
         assert HOST not in str(caught.value)
         assert caught.value.__cause__ is error
-        assert {OLD_FLIGHTS, OLD_AIRPORTS} <= outdated_volume.sizes.keys()
+        assert {OLD_WEATHER, OLD_AIRPORTS} <= outdated_volume.sizes.keys()
 
     def test_failed_delete_is_reported_with_its_path(
         self, published_store: Store, outdated_volume: FakeFiles
@@ -278,7 +348,7 @@ class TestFailedCall:
             upload_store(published_store, outdated_volume)
 
         assert caught.value.action == VolumeAction.DELETE
-        assert caught.value.path in {OLD_FLIGHTS, OLD_AIRPORTS}
+        assert caught.value.path in {OLD_WEATHER, OLD_AIRPORTS}
 
     @pytest.mark.parametrize(
         "failure",
@@ -286,7 +356,7 @@ class TestFailedCall:
             pytest.param(
                 Failure(
                     action=VolumeAction.LIST,
-                    path="/month=01",
+                    path="/compacted",
                     error=NotFound(HOST),
                 ),
                 id="listed-subfolder-not-found",
