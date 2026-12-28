@@ -20,10 +20,12 @@ from flightdelay.ingestion.common.domain import (
 )
 from flightdelay.ingestion.common.run import RunRangeError
 from flightdelay.ingestion.on_time.services import collect_flights
+from flightdelay.ingestion.on_time.shared import open_shared_source
 from flightdelay.ingestion.run_all import (
     CommandOptions,
     ExitCode,
     add_command_arguments,
+    add_shared_root_argument,
     run_ingestion,
 )
 from flightdelay.ingestion.weather.services import collect_weather
@@ -59,6 +61,7 @@ class RunOptions:
     month: int | None = None
     airport: str | None = None
     force: bool = False
+    shared_root: Path | None = None
 
 
 def record_summary(record: PartitionRecord) -> dict[str, object]:
@@ -80,13 +83,17 @@ class Pipeline:
         partition = Partition(
             dataset=Dataset.FLIGHTS, year=options.year, month=options.month
         )
+        open_source = partial(open_shared_source, options.shared_root)
         return record_summary(
-            collect_flights(self.store, self.downloader, partition, force=options.force)
+            collect_flights(self.store, open_source, partition, force=options.force)
         )
 
     def airports(self, options: RunOptions) -> dict[str, object]:
+        open_source = partial(open_shared_source, options.shared_root)
         return record_summary(
-            collect_airports(self.store, self.downloader, force=options.force)
+            collect_airports(
+                self.store, self.downloader, open_source, force=options.force
+            )
         )
 
     def weather(self, options: RunOptions) -> dict[str, object]:
@@ -169,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (Command.FLIGHTS, Command.WEATHER, Command.COMPACT):
         parsers[command].add_argument("--year", type=int)
     parsers[Command.FLIGHTS].add_argument("--month", type=int)
+    for command in (Command.FLIGHTS, Command.AIRPORTS):
+        add_shared_root_argument(parsers[command])
     parsers[Command.WEATHER].add_argument("--airport")
     for command in (
         Command.FLIGHTS,

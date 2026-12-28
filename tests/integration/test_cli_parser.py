@@ -6,14 +6,22 @@ import pytest
 from flightdelay.cli import Command, build_parser
 
 COMMAND_FLAGS = {
-    Command.FLIGHTS: ("--root", "--year", "--month", "--force", "--debug"),
-    Command.AIRPORTS: ("--root", "--force", "--debug"),
+    Command.FLIGHTS: (
+        "--root",
+        "--year",
+        "--month",
+        "--shared-root",
+        "--force",
+        "--debug",
+    ),
+    Command.AIRPORTS: ("--root", "--shared-root", "--force", "--debug"),
     Command.WEATHER: ("--root", "--year", "--airport", "--force", "--debug"),
     Command.COMPACT: ("--root", "--year", "--force", "--debug"),
     Command.AUDIT: ("--root", "--debug"),
     Command.INGEST: (
         "--source",
         "--root",
+        "--shared-root",
         "--from",
         "--until",
         "--first-copy",
@@ -26,13 +34,19 @@ FLAG_ARGUMENTS = {
     "--month": ("--month", "1"),
     "--airport": ("--airport", "ATL"),
     "--force": ("--force",),
+    "--shared-root": ("--shared-root", "shared"),
     "--source": ("--source", "weather"),
     "--from": ("--from", "2023-01"),
     "--until": ("--until", "2023-01"),
     "--first-copy": ("--first-copy",),
     "--debug": ("--debug",),
 }
-FLAG_NAMES = {"--from": "start", "--until": "end", "--first-copy": "first_copy"}
+FLAG_NAMES = {
+    "--from": "start",
+    "--until": "end",
+    "--first-copy": "first_copy",
+    "--shared-root": "shared_root",
+}
 
 
 class TestCommandHelp:

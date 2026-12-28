@@ -1,15 +1,18 @@
-import re
-import zipfile
 from dataclasses import dataclass, field, replace
-from io import BytesIO
+from functools import partial
+from pathlib import Path
 
 import pandas as pd
 import pytest
-import requests
+from conftest import FakeStateClient, SharedFolder
 
-from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.common.run import Month, RunReport
 from flightdelay.ingestion.on_time.backfill import collect_missing_flights
+from flightdelay.ingestion.on_time.shared import (
+    SharedOpener,
+    SharedSource,
+    VolumeFiles,
+)
 from flightdelay.storage.store import Store
 
 JANUARY = Month(year=2023, month=1)
@@ -20,172 +23,172 @@ LABELS = ("flights/2023-01", "flights/2023-02", "flights/2023-03")
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
-class MonthArchives:
-    reporting: bytes
-    marketing: bytes
+class RecordingFiles:
+    requested: list[str] = field(default_factory=list)
+    outcomes: dict[str, BaseException] = field(default_factory=dict)
 
+    def list_names(self, folder: str) -> frozenset[str]:
+        month = folder.rpartition("/")[2]
+        self.requested.append(month)
+        if error := self.outcomes.get(month):
+            raise error
+        return frozenset(path.name for path in Path(folder).glob("*"))
 
-type Outcome = MonthArchives | bytes | BaseException
+    def fetch(self, path: str, staging: Path) -> Path:
+        return Path(path)
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
-class MonthlyDownloader:
-    outcomes: dict[Month, Outcome]
-    requested: list[Month] = field(default_factory=list)
+class RecordingSource:
+    folder: SharedFolder
+    files: RecordingFiles = field(default_factory=RecordingFiles)
 
-    def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
-        match = re.search(r"_([0-9]{4})_([0-9]{1,2})\.zip$", url)
-        assert match is not None
-        month = Month(year=int(match[1]), month=int(match[2]))
-        marketing = "Marketing_Carrier" in url
-        if marketing:
-            self.requested.append(month)
-        outcome = self.outcomes[month]
-        if isinstance(outcome, BaseException):
-            raise outcome
-        if isinstance(outcome, bytes):
-            return outcome
-        return outcome.marketing if marketing else outcome.reporting
-
-
-def create_archive(frame: pd.DataFrame, month: Month) -> bytes:
-    monthly = frame.assign(Year=month.year, Month=month.month, FlightDate=f"{month}-01")
-    stream = BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("flights.csv", monthly.to_csv(index=False))
-    return stream.getvalue()
-
-
-def create_http_error(status: int) -> requests.HTTPError:
-    response = requests.Response()
-    response.status_code = status
-    return requests.HTTPError(f"{status} from source", response=response)
+    def open(self) -> SharedSource:
+        return SharedSource(files=self.files, options=self.folder.options)
 
 
 @pytest.fixture
-def archives(
-    reporting_flight_frame: pd.DataFrame, marketing_frame: pd.DataFrame
-) -> dict[Month, Outcome]:
-    return {
-        month: MonthArchives(
-            reporting=create_archive(reporting_flight_frame, month),
-            marketing=create_archive(marketing_frame, month),
-        )
-        for month in QUARTER
-    }
+def quarter(shared_folder: SharedFolder, marketing_frame: pd.DataFrame) -> SharedFolder:
+    for month in QUARTER:
+        shared_folder.publish(marketing_frame, month.year, month.month)
+    return shared_folder
 
 
 @pytest.fixture
-def downloader(archives: dict[Month, Outcome]) -> MonthlyDownloader:
-    return MonthlyDownloader(outcomes=archives)
+def source(quarter: SharedFolder) -> RecordingSource:
+    return RecordingSource(folder=quarter)
+
+
+def failing_source(quarter: SharedFolder, error: BaseException) -> RecordingSource:
+    files = RecordingFiles(outcomes={"month=02": error})
+    return RecordingSource(folder=quarter, files=files)
+
+
+def month_file(folder: SharedFolder, month: Month, name: str) -> Path:
+    return Path(folder.options.months_path).joinpath(
+        f"year={month.year}", f"month={month.month:02d}", name
+    )
 
 
 class TestCollectMissingFlights:
     def test_collects_every_missing_month(
-        self, store: Store, downloader: MonthlyDownloader
+        self, store: Store, source: RecordingSource
     ) -> None:
-        report = collect_missing_flights(store, downloader, QUARTER)
+        report = collect_missing_flights(store, source.open, QUARTER)
         assert report == RunReport(collected=LABELS)
-        assert downloader.requested == list(QUARTER)
+        assert source.files.requested == ["month=01", "month=02", "month=03"]
 
     @pytest.fixture
-    def stored_february(self, store: Store, archives: dict[Month, Outcome]) -> Store:
-        collect_missing_flights(
-            store, MonthlyDownloader(outcomes=archives), (FEBRUARY,)
-        )
+    def stored_february(self, store: Store, quarter: SharedFolder) -> Store:
+        collect_missing_flights(store, quarter.open, (FEBRUARY,))
         return store
 
     def test_stored_month_is_not_requested(
-        self, stored_february: Store, downloader: MonthlyDownloader
+        self, stored_february: Store, source: RecordingSource
     ) -> None:
-        report = collect_missing_flights(stored_february, downloader, QUARTER)
+        report = collect_missing_flights(stored_february, source.open, QUARTER)
         assert report.already_complete == ("flights/2023-02",)
         assert report.collected == ("flights/2023-01", "flights/2023-03")
-        assert downloader.requested == [JANUARY, MARCH]
+        assert source.files.requested == ["month=01", "month=03"]
 
     @pytest.fixture
-    def unpublished_downloader(
-        self, downloader: MonthlyDownloader
-    ) -> MonthlyDownloader:
-        outcomes = downloader.outcomes | {FEBRUARY: create_http_error(404)}
-        return replace(downloader, outcomes=outcomes)
+    def unpublished(self, quarter: SharedFolder) -> SharedFolder:
+        month_file(quarter, FEBRUARY, "record.json").unlink()
+        return quarter
 
-    def test_not_found_is_not_published_and_later_months_are_tried(
-        self, store: Store, unpublished_downloader: MonthlyDownloader
+    def test_unpublished_month_is_reported_and_later_months_are_tried(
+        self, store: Store, unpublished: SharedFolder
     ) -> None:
-        report = collect_missing_flights(store, unpublished_downloader, QUARTER)
+        report = collect_missing_flights(store, unpublished.open, QUARTER)
         assert report.not_published == ("flights/2023-02",)
         assert report.collected == ("flights/2023-01", "flights/2023-03")
         assert not report.has_failures
 
+    @pytest.fixture(
+        params=[
+            pytest.param("folder", id="folder"),
+            pytest.param("volume", id="volume"),
+        ]
+    )
+    def missing_files(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> SharedOpener:
+        volume = VolumeFiles(client=FakeStateClient())
+        sources = {
+            "folder": SharedFolder(root=tmp_path.joinpath("absent")).open,
+            "volume": partial(SharedSource, files=volume),
+        }
+        return sources[request.param]
+
+    def test_missing_shared_files_are_failures(
+        self, store: Store, missing_files: SharedOpener
+    ) -> None:
+        report = collect_missing_flights(store, missing_files, QUARTER)
+        assert tuple(failure.label for failure in report.failed) == LABELS
+        assert report.failed[0].reason.startswith("SharedFilesMissingError")
+        assert report.not_published == ()
+
     @pytest.mark.parametrize(
-        ("outcome", "reason"),
+        ("error", "reason"),
         [
-            pytest.param(create_http_error(500), "HTTPError: 500", id="server"),
-            pytest.param(create_http_error(403), "HTTPError: 403", id="client"),
-            pytest.param(
-                requests.ConnectionError("unreachable"),
-                "ConnectionError: unreachable",
-                id="connection",
-            ),
-            pytest.param(b"not a zip", "BadZipFile", id="damaged-archive"),
+            pytest.param(PermissionError("denied"), "PermissionError", id="refused"),
             pytest.param(OSError("disk full"), "OSError: disk full", id="disk"),
         ],
     )
     def test_failed_month_is_reported_and_later_months_are_collected(
-        self,
-        store: Store,
-        downloader: MonthlyDownloader,
-        outcome: Outcome,
-        reason: str,
+        self, store: Store, quarter: SharedFolder, error: OSError, reason: str
     ) -> None:
-        failing = replace(
-            downloader, outcomes=downloader.outcomes | {FEBRUARY: outcome}
-        )
-        report = collect_missing_flights(store, failing, QUARTER)
+        source = failing_source(quarter, error)
+        report = collect_missing_flights(store, source.open, QUARTER)
         assert report.collected == ("flights/2023-01", "flights/2023-03")
         assert [failure.label for failure in report.failed] == ["flights/2023-02"]
         assert report.failed[0].reason.startswith(reason)
 
     @pytest.fixture
-    def mismatched_downloader(self, downloader: MonthlyDownloader) -> MonthlyDownloader:
-        outcomes = downloader.outcomes | {FEBRUARY: downloader.outcomes[MARCH]}
-        return replace(downloader, outcomes=outcomes)
+    def damaged(self, quarter: SharedFolder) -> SharedFolder:
+        month_file(quarter, FEBRUARY, "data.parquet").write_bytes(b"damaged")
+        return quarter
 
     def test_invalid_data_is_reported_as_failed(
-        self, store: Store, mismatched_downloader: MonthlyDownloader
+        self, store: Store, damaged: SharedFolder
     ) -> None:
-        report = collect_missing_flights(store, mismatched_downloader, QUARTER)
+        report = collect_missing_flights(store, damaged.open, QUARTER)
         assert report.collected == ("flights/2023-01", "flights/2023-03")
         assert report.failed[0].reason.startswith("DataValidationError")
+
+    def test_year_outside_the_table_is_a_failure(
+        self, store: Store, source: RecordingSource
+    ) -> None:
+        month = Month(year=2022, month=12)
+        report = collect_missing_flights(store, source.open, (month,))
+        assert report.failed[0].reason.startswith("UnknownReportingYearError")
+        assert source.files.requested == []
+        assert store.manifest.records() == ()
 
     @pytest.fixture
     def guarded_store(self, store: Store) -> Store:
         return replace(store, options=replace(store.options, max_stage_bytes=1))
 
     def test_size_guard_is_reported_for_every_month(
-        self, guarded_store: Store, downloader: MonthlyDownloader
+        self, guarded_store: Store, source: RecordingSource
     ) -> None:
-        report = collect_missing_flights(guarded_store, downloader, QUARTER)
+        report = collect_missing_flights(guarded_store, source.open, QUARTER)
         assert tuple(failure.label for failure in report.failed) == LABELS
         assert all(
             failure.reason.startswith("StorageSpaceError") for failure in report.failed
         )
-        assert downloader.requested == list(QUARTER)
 
     @pytest.fixture
-    def interrupted_store(self, store: Store, downloader: MonthlyDownloader) -> Store:
-        outcomes = downloader.outcomes | {FEBRUARY: KeyboardInterrupt()}
+    def interrupted_store(self, store: Store, quarter: SharedFolder) -> Store:
+        source = failing_source(quarter, KeyboardInterrupt())
         with pytest.raises(KeyboardInterrupt):
-            collect_missing_flights(
-                store, MonthlyDownloader(outcomes=outcomes), QUARTER
-            )
+            collect_missing_flights(store, source.open, QUARTER)
         return store
 
     def test_rerun_requests_only_unfinished_months(
-        self, interrupted_store: Store, downloader: MonthlyDownloader
+        self, interrupted_store: Store, source: RecordingSource
     ) -> None:
-        report = collect_missing_flights(interrupted_store, downloader, QUARTER)
+        report = collect_missing_flights(interrupted_store, source.open, QUARTER)
         assert report.already_complete == ("flights/2023-01",)
         assert report.collected == ("flights/2023-02", "flights/2023-03")
-        assert downloader.requested == [FEBRUARY, MARCH]
+        assert source.files.requested == ["month=02", "month=03"]

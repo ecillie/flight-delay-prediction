@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import IntEnum, StrEnum, auto
-from functools import partial, reduce
+from functools import cache, partial, reduce
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,6 +32,7 @@ from flightdelay.ingestion.common.run import (
     format_label,
 )
 from flightdelay.ingestion.on_time.backfill import collect_missing_flights
+from flightdelay.ingestion.on_time.shared import SharedOpener, open_shared_source
 from flightdelay.ingestion.weather.backfill import collect_missing_weather
 from flightdelay.log import (
     LoggingParser,
@@ -70,6 +71,7 @@ class CommandOptions:
     start: str | None = None
     end: str | None = None
     first_copy: bool = False
+    shared_root: Path | None = None
 
     @property
     def sources(self) -> tuple[Source, ...]:
@@ -88,6 +90,7 @@ class CollectionOptions:
 class Collection:
     store: Store
     downloader: Downloader
+    open_source: SharedOpener
 
     def run(self, options: CollectionOptions) -> RunReport:
         reports = (
@@ -110,11 +113,11 @@ class Collection:
                 return RunReport(failed=(Failure(label=source.label, reason=reason),))
 
     def flights(self, run_range: RunRange) -> RunReport:
-        return collect_missing_flights(self.store, self.downloader, run_range.months)
+        return collect_missing_flights(self.store, self.open_source, run_range.months)
 
     def airports(self, run_range: RunRange) -> RunReport:
         prior = self.store.manifest.get(Partition(dataset=Dataset.AIRPORTS))
-        record = collect_airports(self.store, self.downloader)
+        record = collect_airports(self.store, self.downloader, self.open_source)
         if prior is not None and prior.generation == record.generation:
             return RunReport(already_complete=(Source.AIRPORTS.label,))
         return RunReport(collected=(Source.AIRPORTS.label,))
@@ -123,6 +126,7 @@ class Collection:
         return collect_missing_weather(
             self.store,
             self.downloader,
+            self.open_source,
             run_range.weather_years,
             run_range.skipped_years,
             current_year=run_range.current_year,
@@ -141,12 +145,22 @@ def build_parser() -> argparse.ArgumentParser:
 def add_command_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--source", type=Source, choices=list(Source))
     parser.add_argument("--root", type=Path, default=StorageOptions().root)
+    add_shared_root_argument(parser)
     parser.add_argument("--from", dest="start", metavar="YYYY-MM")
     parser.add_argument("--until", dest="end", metavar="YYYY-MM")
     parser.add_argument(
         "--first-copy",
         action="store_true",
         help="save the local store as the first stored state",
+    )
+
+
+def add_shared_root_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--shared-root",
+        type=Path,
+        metavar="PATH",
+        help="read the shared On-Time files from this folder, not the volume",
     )
 
 
@@ -162,12 +176,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def collect_sources(
-    store: Store, run_range: RunRange, sources: tuple[Source, ...]
+    store: Store, run_range: RunRange, command: CommandOptions
 ) -> RunReport:
     with requests.Session() as session:
         downloader = HttpDownloader(session=session, options=NetworkOptions())
-        collection = Collection(store=store, downloader=downloader)
-        return collection.run(CollectionOptions(run_range=run_range, sources=sources))
+        collection = Collection(
+            store=store,
+            downloader=downloader,
+            open_source=cache(partial(open_shared_source, command.shared_root)),
+        )
+        options = CollectionOptions(run_range=run_range, sources=command.sources)
+        return collection.run(options)
 
 
 def run_ingestion(command: CommandOptions) -> int:
@@ -195,7 +214,7 @@ def ingest_into(command: CommandOptions, run_range: RunRange, root: Path) -> int
     report = (
         RunReport()
         if restoration.stopped
-        else collect_sources(store, run_range, command.sources)
+        else collect_sources(store, run_range, command)
     )
     delivery = deliver_store(
         store, os.environ, restoration, collection_failed=report.has_failures

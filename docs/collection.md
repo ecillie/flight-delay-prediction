@@ -11,24 +11,39 @@ uv run flightdelay ingest
 uv run flightdelay audit
 ```
 
-`collect-flights` downloads two BTS files for January 2018 onward. The
-reporting-carrier file supplies the rows. The marketing-carrier file supplies the
-marketing, operating, and code-share carrier fields. Rows are matched across the
-two files on flight date, origin, destination, scheduled departure, operating
-carrier, and flight number. Earlier months use the reporting-carrier file only.
-Collection still uses the existing `flights` storage, manifest, and
-`raw_ontime_flights` SQL view. The existing `flights.json` defines both source
-schemas. Fields absent from a source are null; reporting-carrier fields are not
-inferred from marketing or operating carrier codes.
+`collect-flights` and `ingest` do not download flights from BTS. They read one
+month of the shared BTS marketing-carrier file from
+`on_time/year=YYYY/month=MM/` (`data.parquet` and `record.json`), by default in
+the Databricks volume `/Volumes/workspace/raw/bts`, through the Databricks
+login. `--shared-root PATH` reads the same layout from a local or mounted folder
+instead:
 
-A month is rejected, with nothing published, if the marketing file cannot be
-downloaded or read, if a match key is duplicated in it, or if more than 1% of
-rows are unmatched. Otherwise, unmatched rows are kept with empty marketing
-columns, and the unmatched count is recorded in the manifest.
+```sh
+uv run flightdelay collect-flights --year 2024 --month 8 --shared-root PATH
+uv run flightdelay collect-airports --shared-root PATH
+uv run flightdelay ingest --shared-root PATH
+```
 
-Completed historical batches are still skipped and retain their IDs. This change
-applies to future downloads; it does not backfill marketing fields into existing
-batches. `--force` can replace a downloaded batch, but migrated legacy-ID batches
+`collect-airports` and `ingest` take the airport codes from the origins and
+destinations in the published shared months, and `ingest` also takes the current
+year's weather end date from them. A run needs access to the shared months even
+when nothing is new.
+
+`Reporting_Airline`, `DOT_ID_Reporting_Airline`, `IATA_CODE_Reporting_Airline`
+and `Flight_Number_Reporting_Airline` are filled from the operating-carrier
+columns, only for airlines that filed as reporting carriers that year, and are
+empty on every other flight. No rows are dropped. The yearly airline table is in
+`src/flightdelay/ingestion/on_time/carriers.py`. A year that is not in the table,
+which includes every year before 2023, fails before anything is read.
+
+A month is rejected, with nothing published, if its checksum, row count, columns
+or types differ from its record or from the schema in this repository. A month with no
+record is reported as `not_published`. A missing shared folder or volume is a
+failure. The manifest records the BTS URL, both checksums, the download time and
+the shared path.
+
+Completed batches are still skipped and retain their IDs; existing batches are
+not reloaded. `--force` can replace a batch, but migrated legacy-ID batches
 remain protected from replacement.
 
 Omit `--airport` to collect a year for every airport with coordinates. Each
@@ -39,17 +54,17 @@ bounded timeout and do not wait indefinitely on rate limits. Use `--root PATH`
 for a separate dataset.
 
 `uv run flightdelay ingest` collects the current year's
-weather through the last day of the latest stored flight month, and skips the
-current year when no flight month is stored for it. Later runs extend that
-partial year by fetching only the new days; a changed UTC offset refetches it
-from January 1. Ended years are completed through December 31.
+weather through the last day of the latest published shared month of that year,
+and skips the current year when no month of it is published. Later runs extend
+that partial year by fetching only the new days; a changed UTC offset refetches
+it from January 1. Ended years are completed through December 31.
 
 If restoring the original 2023–2025 SQLite snapshot, use the historical converter; do not
 redownload it to populate Parquet. Conversion preserves the original sample IDs,
 and notebook cutover follows parity validation. The examples above illustrate
-the collection interface, not commands to run as part of setup. Airport and
-weather collection require committed Parquet flight/reference data first; they
-do not silently fall back to SQLite.
+the collection interface, not commands to run as part of setup. Airport
+collection requires published shared months, and weather collection requires
+committed Parquet airport data first; they do not silently fall back to SQLite.
 
 Each collection command accepts only its own options, given after the command
 name; see `uv run flightdelay COMMAND --help`. For example:

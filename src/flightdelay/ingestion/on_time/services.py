@@ -1,19 +1,10 @@
-import hashlib
 import logging
-from collections.abc import Generator, Iterable
 
-import pandas as pd
-
-from flightdelay.ingestion.common.domain import (
-    Downloader,
-    NetworkOptions,
-)
+from flightdelay.ingestion.on_time.carriers import CarrierOptions, find_year_violation
+from flightdelay.ingestion.on_time.shared import SharedOpener
 from flightdelay.ingestion.on_time.transforms import (
-    JoinOptions,
-    MarketingJoin,
-    flight_csv_frames,
+    fill_reporting_columns,
     prepare_flight_batches,
-    read_marketing_join,
 )
 from flightdelay.storage.domain import Partition
 from flightdelay.storage.errors import DataValidationError
@@ -24,45 +15,15 @@ from flightdelay.storage.store import Store
 logger = logging.getLogger(__name__)
 
 
-def create_archive_url(
-    options: NetworkOptions, partition: Partition, *, marketing: bool
-) -> str:
-    prefix = "On_Time_Reporting_Carrier_On_Time_Performance_1987_present"
-    if marketing:
-        beginning = "Beginning_January_2018"
-        if (partition.year, partition.month) == (2023, 12):
-            beginning = f"({beginning})"
-        prefix = f"On_Time_Marketing_Carrier_On_Time_Performance_{beginning}"
-    name = f"{prefix}_{partition.year}_{partition.month}.zip"
-    return f"{options.bts_url}/{name}"
-
-
-def join_recording_unmatched(
-    join: MarketingJoin,
-    frames: Iterable[pd.DataFrame],
-    provenance: dict[str, object],
-    partition: Partition,
-) -> Generator[pd.DataFrame]:
-    yield from join.join_frames(frames)
-    provenance["unmatched_rows"] = join.unmatched_rows
-    logger.info(
-        "Flights %s: %d of %d rows have no marketing match",
-        partition.key,
-        join.unmatched_rows,
-        join.total_rows,
-    )
-
-
 def collect_flights(
     store: Store,
-    downloader: Downloader,
+    open_source: SharedOpener,
     partition: Partition,
     *,
-    options: NetworkOptions | None = None,
-    join_options: JoinOptions | None = None,
+    carriers: CarrierOptions | None = None,
     force: bool = False,
 ) -> PartitionRecord:
-    settings = options if options is not None else NetworkOptions()
+    settings = carriers if carriers is not None else CarrierOptions()
     if error := find_partition_violation(partition):
         raise error
     if not force and store.is_complete(partition):
@@ -76,37 +37,31 @@ def collect_flights(
             dataset="flights",
             reason=(
                 "restore migrated legacy IDs from SQLite; "
-                "downloading would renumber them"
+                "loading the shared month would renumber them"
             ),
         )
-    marketed = partition.year_value >= 2018
-    url = create_archive_url(settings, partition, marketing=marketed)
-    logger.info("Downloading flights %s", partition.key)
-    payload = downloader.fetch(url)
-    provenance: dict[str, object] = {
-        "provider": "BTS",
-        "url": url,
-        "source_sha256": hashlib.sha256(payload).hexdigest(),
-        "identifiers": (
-            "new-download source_rowid is null; source_record_number follows CSV order"
-        ),
-    }
-    frames = flight_csv_frames(payload, store.options.batch_rows)
-    if marketed:
-        join = read_marketing_join(frames, options=join_options)
-        reporting_url = create_archive_url(settings, partition, marketing=False)
-        payload = downloader.fetch(reporting_url)
-        provenance["reporting_url"] = reporting_url
-        provenance["reporting_sha256"] = hashlib.sha256(payload).hexdigest()
-        frames = join_recording_unmatched(
-            join,
-            flight_csv_frames(payload, store.options.batch_rows),
-            provenance,
-            partition,
-        )
+    year = partition.year_value
+    if error := find_year_violation(year, settings):
+        raise error
+    logger.info("Reading shared flights %s", partition.key)
+    month = open_source().read_month(partition)
+    batches = month.table.to_batches(max_chunksize=store.options.batch_rows)
+    frames = (
+        fill_reporting_columns(batch.to_pandas(), year, settings) for batch in batches
+    )
     return store.publish(
         partition,
         prepare_flight_batches(frames, partition),
         force=force,
-        provenance=provenance,
+        provenance={
+            "provider": "BTS",
+            "url": month.record.url,
+            "sha256": month.record.sha256,
+            "source_sha256": month.record.source_sha256,
+            "downloaded_at": month.record.downloaded_at,
+            "shared_path": month.path,
+            "identifiers": (
+                "source_rowid is null; source_record_number follows shared file order"
+            ),
+        },
     )

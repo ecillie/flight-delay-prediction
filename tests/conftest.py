@@ -1,15 +1,14 @@
 import json
 import os
 import re
-import zipfile
 from collections.abc import Generator
 from dataclasses import dataclass, field
-from io import BytesIO
 from pathlib import Path, PurePosixPath
 from threading import Lock
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.config import Config
@@ -18,6 +17,12 @@ from databricks.sdk.service.files import DirectoryEntry
 
 from flightdelay.databricks.errors import VolumeAction
 from flightdelay.ingestion.common.domain import RequestParams
+from flightdelay.ingestion.on_time.shared import (
+    FolderFiles,
+    PeriodRecord,
+    SharedOptions,
+    SharedSource,
+)
 from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.schemas import WeatherResponse
 from flightdelay.ingestion.weather.transforms import prepare_weather_batches
@@ -25,6 +30,7 @@ from flightdelay.log import LOG_DIR_VARIABLE, reset_logging
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
 from flightdelay.storage.schemas import flight_source_schema
 from flightdelay.storage.store import Store, create_store
+from flightdelay.storage.util import file_hash
 
 
 @pytest.fixture(autouse=True)
@@ -50,15 +56,6 @@ class PayloadDownloader:
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
         return self.payload
-
-
-@dataclass(slots=True, kw_only=True, frozen=True)
-class FlightDownloader:
-    reporting: bytes
-    marketing: bytes
-
-    def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
-        return self.marketing if "Marketing_Carrier" in url else self.reporting
 
 
 @dataclass(slots=True, kw_only=True)
@@ -128,11 +125,50 @@ def state_client() -> FakeStateClient:
     return FakeStateClient()
 
 
-def zip_flights(frame: pd.DataFrame) -> bytes:
-    stream = BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("flights.csv", frame.to_csv(index=False))
-    return stream.getvalue()
+@dataclass(slots=True, kw_only=True, frozen=True)
+class SharedFolder:
+    root: Path
+
+    @property
+    def options(self) -> SharedOptions:
+        return SharedOptions(root=str(self.root))
+
+    def publish(self, frame: pd.DataFrame, year: int = 2023, month: int = 1) -> None:
+        folder = Path(self.options.months_path).joinpath(
+            f"year={year}", f"month={month:02d}"
+        )
+        folder.mkdir(parents=True, exist_ok=True)
+        data = folder.joinpath(self.options.data_name)
+        dated = frame.assign(
+            Year=year, Month=month, FlightDate=f"{year}-{month:02d}-01"
+        )
+        schema = flight_source_schema(marketing=True)
+        pq.write_table(
+            pa.Table.from_pandas(dated, schema=schema, preserve_index=False), data
+        )
+        record = PeriodRecord(
+            period=f"{year}-{month:02d}",
+            file=self.options.data_name,
+            rows=len(dated),
+            sha256=file_hash(data),
+            url=f"https://example.test/{year}_{month}.zip",
+            downloaded_at="2024-11-02T14:03:05+00:00",
+            source_sha256="0" * 64,
+        )
+        folder.joinpath(self.options.record_name).write_text(record.model_dump_json())
+
+    def open(self) -> SharedSource:
+        return SharedSource(files=FolderFiles(), options=self.options)
+
+    def copy_to_volume(self, client: FakeStateClient) -> None:
+        for path in sorted(self.root.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(self.root).as_posix()
+                client.add_file(f"{SharedOptions().root}/{name}", path.read_bytes())
+
+
+def refuse_shared_source() -> SharedSource:
+    pytest.fail("the shared files must not be opened")
 
 
 def refuse_databricks_client(*args: object, **kwargs: object) -> None:
@@ -206,29 +242,20 @@ def published_flights(
 def marketing_frame(flight_frame: pd.DataFrame) -> pd.DataFrame:
     frame = flight_frame.reindex(columns=flight_source_schema(marketing=True).names)
     frame["Marketing_Airline_Network"] = ["DL", "AA", "UA"]
-    frame["Operating_Airline"] = ["9E", "OH", "OO"]
-    frame["Flight_Number_Operating_Airline"] = [11, 22, 33]
     frame["DOT_ID_Marketing_Airline"] = [19790, 19805, 19977]
     frame["Flight_Number_Marketing_Airline"] = [123, 456, 789]
+    frame["Operating_Airline"] = ["9E", "OH", "OO"]
+    frame["DOT_ID_Operating_Airline"] = [20363, 20397, 20304]
+    frame["IATA_Code_Operating_Airline"] = ["9E", "OH", "OO"]
+    frame["Flight_Number_Operating_Airline"] = [11, 22, 33]
     return frame
 
 
 @pytest.fixture
-def reporting_flight_frame(flight_frame: pd.DataFrame) -> pd.DataFrame:
-    frame = flight_frame.copy()
-    frame["Reporting_Airline"] = ["9E", "OH", "OO"]
-    frame["Flight_Number_Reporting_Airline"] = [11, 22, 33]
-    return frame
-
-
-@pytest.fixture
-def bts_downloader(
-    reporting_flight_frame: pd.DataFrame, marketing_frame: pd.DataFrame
-) -> FlightDownloader:
-    return FlightDownloader(
-        reporting=zip_flights(reporting_flight_frame),
-        marketing=zip_flights(marketing_frame),
-    )
+def shared_folder(tmp_path: Path, marketing_frame: pd.DataFrame) -> SharedFolder:
+    folder = SharedFolder(root=tmp_path.joinpath("shared"))
+    folder.publish(marketing_frame)
+    return folder
 
 
 @pytest.fixture

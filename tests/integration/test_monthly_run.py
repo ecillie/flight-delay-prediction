@@ -10,10 +10,9 @@ import pytest
 import requests
 from conftest import (
     FakeStateClient,
-    FlightDownloader,
     PayloadDownloader,
+    SharedFolder,
     read_report,
-    zip_flights,
 )
 from databricks.sdk.errors import PermissionDenied
 from databricks.sdk.service.jobs import (
@@ -29,8 +28,10 @@ from databricks.sdk.service.jobs import (
 )
 
 from flightdelay.cli import main
+from flightdelay.databricks.errors import VolumeAction
 from flightdelay.databricks.state import StateOptions, read_latest_state
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
+from flightdelay.ingestion.on_time.shared import SharedOptions
 from flightdelay.storage.domain import BatchPair, Dataset, Partition, StorageOptions
 from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import create_store
@@ -41,7 +42,8 @@ NOTEBOOKS = (
     "03_gold_feature_engineering",
 )
 MANIFESTS = StateOptions().manifests_path
-BTS = "https://www.transtats.bts.gov/PREZIP"
+JANUARY = f"{SharedOptions().months_path}/year=2023/month=01"
+FEBRUARY = f"{SharedOptions().months_path}/year=2023/month=02"
 AIRPORT_LIST = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 WEATHER_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 NEW_AIRPORT_ROW = (
@@ -114,7 +116,6 @@ def describe_address(url: str, params: RequestParams | None) -> str:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class FakeWeb:
-    flights: Downloader
     airports: Downloader
     weather: Downloader
     addresses: list[str] = field(default_factory=list)
@@ -127,7 +128,7 @@ class FakeWeb:
             AIRPORT_LIST: self.airports,
             WEATHER_ARCHIVE: self.weather,
         }
-        source = sources.get(url, self.flights)
+        source = sources[url]
         return FakeResponse(content=source.fetch(url, params))
 
 
@@ -175,8 +176,15 @@ class Machine:
 
 
 @pytest.fixture
-def workspace(monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
+def workspace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    marketing_frame: pd.DataFrame,
+) -> FakeWorkspace:
     fake = FakeWorkspace()
+    january = SharedFolder(root=tmp_path.joinpath("january"))
+    january.publish(marketing_frame)
+    january.copy_to_volume(fake.files)
     monkeypatch.setenv("DATABRICKS_HOST", "https://secret-workspace.invalid")
     monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", "77")
     monkeypatch.setattr(databricks.sdk, "WorkspaceClient", fake.connect)
@@ -184,29 +192,12 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
 
 
 @pytest.fixture
-def february_downloader(
-    reporting_flight_frame: pd.DataFrame, marketing_frame: pd.DataFrame
-) -> FlightDownloader:
-    changes = {
-        "Month": [2] * 3,
-        "FlightDate": ["2023-02-01"] * 3,
-        "Dest": ["JFK", "ATL", "ORD"],
-    }
-    return FlightDownloader(
-        reporting=zip_flights(reporting_flight_frame.assign(**changes)),
-        marketing=zip_flights(marketing_frame.assign(**changes)),
-    )
-
-
-@pytest.fixture
 def web(
     monkeypatch: pytest.MonkeyPatch,
-    february_downloader: FlightDownloader,
     airport_downloader: PayloadDownloader,
     weather_downloader: PayloadDownloader,
 ) -> FakeWeb:
     fake = FakeWeb(
-        flights=february_downloader,
         airports=PayloadDownloader(
             payload=airport_downloader.payload + NEW_AIRPORT_ROW
         ),
@@ -250,7 +241,22 @@ def first_copy(workspace: FakeWorkspace, computer: Machine) -> Outcome:
 
 
 @pytest.fixture
-def first_run(first_copy: Outcome, first_clean: Machine) -> Outcome:
+def february_published(
+    first_copy: Outcome,
+    workspace: FakeWorkspace,
+    tmp_path: Path,
+    marketing_frame: pd.DataFrame,
+) -> None:
+    february = SharedFolder(root=tmp_path.joinpath("february"))
+    february.publish(marketing_frame.assign(Dest=["JFK", "ATL", "ORD"]), month=2)
+    february.copy_to_volume(workspace.files)
+    workspace.files.calls.clear()
+
+
+@pytest.fixture
+def first_run(
+    first_copy: Outcome, february_published: None, first_clean: Machine
+) -> Outcome:
     return first_clean.ingest("--from", "2023-01", "--until", "2023-02")
 
 
@@ -261,19 +267,24 @@ def second_run(first_run: Outcome, second_clean: Machine) -> Outcome:
 
 class TestFirstCleanMachine:
     def test_requests_only_the_missing_month_and_its_weather(
-        self, first_copy: Outcome, first_run: Outcome
+        self, first_copy: Outcome, first_run: Outcome, workspace: FakeWorkspace
     ) -> None:
         assert first_copy.code == 0
         assert first_run.code == 0
         assert first_run.addresses == (
-            f"{BTS}/On_Time_Marketing_Carrier_On_Time_Performance_"
-            "Beginning_January_2018_2023_2.zip",
-            f"{BTS}/On_Time_Reporting_Carrier_On_Time_Performance_"
-            "1987_present_2023_2.zip",
             AIRPORT_LIST,
             f"{WEATHER_ARCHIVE}?latitude=41.9&longitude=-87.9"
             "&start_date=2023-01-01&end_date=2023-12-31",
         )
+        fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
+        assert [path for path in fetched if "/raw/bts/" in path] == [
+            f"{FEBRUARY}/record.json",
+            f"{FEBRUARY}/data.parquet",
+            f"{JANUARY}/record.json",
+            f"{FEBRUARY}/record.json",
+            f"{FEBRUARY}/record.json",
+            f"{FEBRUARY}/data.parquet",
+        ]
         assert first_run.printed["collected"] == [
             "flights/2023-02",
             "airports/current",

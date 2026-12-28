@@ -14,7 +14,6 @@ class NetworkOptions:
     timeout_seconds: float = 120.0
     retry_waits_seconds: tuple[float, ...] = (20.0, 60.0)
     max_total_wait_seconds: float = 115.0
-    bts_url: str = "https://www.transtats.bts.gov/PREZIP"
     airports_url: str = "https://davidmegginson.github.io/ourairports-data/airports.csv"
     weather_url: str = "https://archive-api.open-meteo.com/v1/archive"
 

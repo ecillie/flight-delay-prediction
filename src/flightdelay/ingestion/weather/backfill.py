@@ -11,7 +11,13 @@ import pyarrow as pa
 
 from flightdelay.ingestion.airports.services import airport_coordinates
 from flightdelay.ingestion.common.domain import Downloader
-from flightdelay.ingestion.common.run import Failure, RunReport, format_label
+from flightdelay.ingestion.common.run import (
+    Failure,
+    RunReport,
+    format_label,
+    parse_month,
+)
+from flightdelay.ingestion.on_time.shared import SharedOpener
 from flightdelay.ingestion.weather.services import collect_weather
 from flightdelay.storage.analytics import compact_weather
 from flightdelay.storage.domain import Dataset, Partition
@@ -97,15 +103,13 @@ def format_year_label(year: int) -> str:
     return format_label(Partition(dataset=Dataset.WEATHER_YEAR, year=year))
 
 
-def find_flown_through(store: Store, year: int) -> date | None:
-    months = (
-        record.month
-        for record in store.manifest.records(Dataset.FLIGHTS)
-        if record.year == year and record.month is not None
-    )
-    if (month := max(months, default=None)) is None:
+def find_published_through(open_source: SharedOpener, year: int) -> date | None:
+    records = open_source().list_months(year)
+    months = (parse_month(record.period) for record in records)
+    latest = max((month.month for month in months if month.year == year), default=None)
+    if latest is None:
         return None
-    return date(year, month, calendar.monthrange(year, month)[1])
+    return date(year, latest, calendar.monthrange(year, latest)[1])
 
 
 def collect_current_year(
@@ -113,8 +117,10 @@ def collect_current_year(
     downloader: Downloader,
     year: int,
     airports: tuple[tuple[str, float, float], ...],
+    *,
+    through: date | None,
 ) -> RunReport:
-    if (through := find_flown_through(store, year)) is None:
+    if through is None:
         return RunReport(skipped=(format_year_label(year),))
     logger.info("Collecting weather %s through %s", year, through)
     return collect_weather_year(store, downloader, year, airports, through=through)
@@ -123,16 +129,22 @@ def collect_current_year(
 def collect_missing_weather(
     store: Store,
     downloader: Downloader,
+    open_source: SharedOpener,
     years: tuple[int, ...],
     skipped_years: tuple[int, ...],
     *,
     current_year: int,
 ) -> RunReport:
     airports = airport_coordinates(store)
+    through = (
+        find_published_through(open_source, current_year)
+        if current_year in years
+        else None
+    )
     outcomes = (
-        (collect_current_year if year == current_year else collect_weather_year)(
-            store, downloader, year, airports
-        )
+        collect_current_year(store, downloader, year, airports, through=through)
+        if year == current_year
+        else collect_weather_year(store, downloader, year, airports)
         for year in years
     )
     report = reduce(RunReport.combine, outcomes, RunReport())

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from conftest import read_report
+from conftest import SharedFolder, read_report, refuse_shared_source
 
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
 from flightdelay.ingestion.common.run import RunRange, RunReport, create_run_range
@@ -25,8 +25,6 @@ LABELS = (
     "weather_year/2023",
 )
 REQUEST_ORDER = [
-    Source.FLIGHTS,
-    Source.FLIGHTS,
     Source.AIRPORTS,
     Source.WEATHER,
     Source.WEATHER,
@@ -36,21 +34,16 @@ JANUARY_ARGUMENTS = ["--from", "2023-01", "--until", "2023-01"]
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class SourceDownloader:
-    flights: Downloader
     payloads: dict[Source, bytes]
     requested: list[Source] = field(default_factory=list)
 
     def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
         source = find_source(url)
         self.requested.append(source)
-        if source == Source.FLIGHTS:
-            return self.flights.fetch(url)
         return self.payloads[source]
 
 
 def find_source(url: str) -> Source:
-    if url.endswith(".zip"):
-        return Source.FLIGHTS
     if url.endswith("airports.csv"):
         return Source.AIRPORTS
     return Source.WEATHER
@@ -62,12 +55,10 @@ def refuse_request(*arguments: object, **options: object) -> None:
 
 @pytest.fixture
 def downloader(
-    bts_downloader: Downloader,
     airport_downloader: Downloader,
     weather_downloader: Downloader,
 ) -> SourceDownloader:
     return SourceDownloader(
-        flights=bts_downloader,
         payloads={
             Source.AIRPORTS: airport_downloader.fetch("source"),
             Source.WEATHER: weather_downloader.fetch("source"),
@@ -87,18 +78,29 @@ def options(january: RunRange) -> CollectionOptions:
 
 @pytest.fixture
 def complete_store(
-    store: Store, downloader: SourceDownloader, options: CollectionOptions
+    store: Store,
+    downloader: SourceDownloader,
+    shared_folder: SharedFolder,
+    options: CollectionOptions,
 ) -> Store:
-    Collection(store=store, downloader=downloader).run(options)
+    Collection(store=store, downloader=downloader, open_source=shared_folder.open).run(
+        options
+    )
     downloader.requested.clear()
     return store
 
 
 class TestCollection:
     def test_collects_sources_in_order(
-        self, store: Store, downloader: SourceDownloader, options: CollectionOptions
+        self,
+        store: Store,
+        downloader: SourceDownloader,
+        shared_folder: SharedFolder,
+        options: CollectionOptions,
     ) -> None:
-        report = Collection(store=store, downloader=downloader).run(options)
+        report = Collection(
+            store=store, downloader=downloader, open_source=shared_folder.open
+        ).run(options)
         assert report == RunReport(collected=LABELS)
         assert downloader.requested == REQUEST_ORDER
 
@@ -106,9 +108,14 @@ class TestCollection:
         self,
         complete_store: Store,
         downloader: SourceDownloader,
+        shared_folder: SharedFolder,
         options: CollectionOptions,
     ) -> None:
-        collection = Collection(store=complete_store, downloader=downloader)
+        collection = Collection(
+            store=complete_store,
+            downloader=downloader,
+            open_source=shared_folder.open,
+        )
         report = collection.run(options)
         assert report == RunReport(already_complete=LABELS)
         assert downloader.requested == []
@@ -125,11 +132,17 @@ class TestCollection:
         self,
         complete_store: Store,
         downloader: SourceDownloader,
+        shared_folder: SharedFolder,
         options: CollectionOptions,
         source: Source,
         labels: tuple[str, ...],
     ) -> None:
-        collection = Collection(store=complete_store, downloader=downloader)
+        opener = (
+            shared_folder.open if source == Source.AIRPORTS else refuse_shared_source
+        )
+        collection = Collection(
+            store=complete_store, downloader=downloader, open_source=opener
+        )
         report = collection.run(replace(options, sources=(source,)))
         assert report == RunReport(already_complete=labels)
 
@@ -142,9 +155,12 @@ class TestCollection:
         self,
         store: Store,
         damaged_airports: SourceDownloader,
+        shared_folder: SharedFolder,
         options: CollectionOptions,
     ) -> None:
-        collection = Collection(store=store, downloader=damaged_airports)
+        collection = Collection(
+            store=store, downloader=damaged_airports, open_source=shared_folder.open
+        )
         report = collection.run(options)
         assert report.collected == ("flights/2023-01",)
         assert [failure.label for failure in report.failed] == [
@@ -153,10 +169,16 @@ class TestCollection:
         ]
         assert report.failed[1].reason.startswith("MissingDatasetError")
 
+    @pytest.fixture
+    def unpublished_folder(self, tmp_path: Path) -> SharedFolder:
+        folder = SharedFolder(root=tmp_path.joinpath("unpublished"))
+        Path(folder.options.months_path).mkdir(parents=True)
+        return folder
+
     @pytest.mark.parametrize(
         ("source", "label"),
         [
-            pytest.param(Source.AIRPORTS, "airports/current", id="no-flights"),
+            pytest.param(Source.AIRPORTS, "airports/current", id="no-months"),
             pytest.param(Source.WEATHER, "weather", id="no-airports"),
         ],
     )
@@ -164,11 +186,14 @@ class TestCollection:
         self,
         store: Store,
         downloader: SourceDownloader,
+        unpublished_folder: SharedFolder,
         options: CollectionOptions,
         source: Source,
         label: str,
     ) -> None:
-        collection = Collection(store=store, downloader=downloader)
+        collection = Collection(
+            store=store, downloader=downloader, open_source=unpublished_folder.open
+        )
         report = collection.run(replace(options, sources=(source,)))
         assert [failure.label for failure in report.failed] == [label]
         assert report.failed[0].reason.startswith("MissingDatasetError")
@@ -197,15 +222,38 @@ class TestCurrentYear:
         self,
         store: Store,
         january_downloader: SourceDownloader,
+        shared_folder: SharedFolder,
         current_options: CollectionOptions,
     ) -> None:
-        collection = Collection(store=store, downloader=january_downloader)
+        collection = Collection(
+            store=store,
+            downloader=january_downloader,
+            open_source=shared_folder.open,
+        )
         first = collection.run(current_options)
         january_downloader.requested.clear()
         second = collection.run(current_options)
         assert first == RunReport(collected=LABELS)
         assert second == RunReport(already_complete=LABELS)
         assert january_downloader.requested == []
+
+    def test_missing_shared_folder_fails_weather(
+        self,
+        complete_store: Store,
+        downloader: SourceDownloader,
+        current_options: CollectionOptions,
+        tmp_path: Path,
+    ) -> None:
+        collection = Collection(
+            store=complete_store,
+            downloader=downloader,
+            open_source=SharedFolder(root=tmp_path.joinpath("absent")).open,
+        )
+        report = collection.run(replace(current_options, sources=(Source.WEATHER,)))
+        assert report.skipped == ()
+        assert [failure.label for failure in report.failed] == ["weather"]
+        assert report.failed[0].reason.startswith("SharedFilesMissingError")
+        assert downloader.requested == []
 
 
 class TestMain:
@@ -214,10 +262,14 @@ class TestMain:
         monkeypatch.setattr(requests.Session, "get", refuse_request)
 
     def test_prints_report_and_succeeds(
-        self, complete_store: Store, capsys: pytest.CaptureFixture[str]
+        self,
+        complete_store: Store,
+        shared_folder: SharedFolder,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         root = str(complete_store.options.root)
-        code = main(["--root", root, *JANUARY_ARGUMENTS])
+        shared = str(shared_folder.root)
+        code = main(["--root", root, "--shared-root", shared, *JANUARY_ARGUMENTS])
         assert code == 0
         assert read_report(capsys) == {
             "collected": [],
