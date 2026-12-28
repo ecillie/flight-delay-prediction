@@ -1,6 +1,6 @@
-"""Read one month of the shared On-Time files without changing them."""
+"""Read and list the shared On-Time months without changing them."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +17,7 @@ from flightdelay.databricks.services import (
     translate_failures,
 )
 from flightdelay.databricks.settings import create_client
-from flightdelay.storage.domain import Partition
+from flightdelay.storage.domain import Dataset, Partition
 from flightdelay.storage.errors import DataValidationError
 from flightdelay.storage.policy import find_partition_violation
 from flightdelay.storage.schemas import flight_source_schema
@@ -140,17 +140,25 @@ def read_table(path: Path, record: PeriodRecord) -> pa.Table:
     return table
 
 
+def build_month_folder(partition: Partition, options: SharedOptions) -> str:
+    return f"{options.months_path}/year={partition.year}/month={partition.month:02d}"
+
+
+def require_months_folder(files: SharedFiles, options: SharedOptions) -> None:
+    if options.months_folder not in files.list_names(options.root):
+        raise SharedFilesMissingError(path=options.months_path)
+
+
 def read_shared_month(
     files: SharedFiles, partition: Partition, options: SharedOptions | None = None
 ) -> SharedMonth:
     settings = options if options is not None else SharedOptions()
     if error := find_partition_violation(partition):
         raise error
-    folder = f"{settings.months_path}/year={partition.year}/month={partition.month:02d}"
+    folder = build_month_folder(partition, settings)
     names = files.list_names(folder)
     if settings.record_name not in names:
-        if settings.months_folder not in files.list_names(settings.root):
-            raise SharedFilesMissingError(path=settings.months_path)
+        require_months_folder(files, settings)
         raise MonthNotPublishedError(period=partition.key)
     with TemporaryDirectory() as staging:
         record_path = files.fetch(f"{folder}/{settings.record_name}", Path(staging))
@@ -164,6 +172,49 @@ def read_shared_month(
     )
 
 
+def find_years(names: frozenset[str], first_year: int) -> list[int]:
+    suffixes = (
+        name.removeprefix("year=") for name in names if name.startswith("year=")
+    )
+    years = (int(text) for text in suffixes if len(text) == 4 and text.isdecimal())
+    return sorted(year for year in years if year >= first_year)
+
+
+def list_year_months(
+    files: SharedFiles, year: int, options: SharedOptions
+) -> Iterator[Partition]:
+    names = files.list_names(f"{options.months_path}/year={year}")
+    for month in range(1, 13):
+        if f"month={month:02d}" in names:
+            yield Partition(dataset=Dataset.FLIGHTS, year=year, month=month)
+
+
+def find_record(
+    files: SharedFiles, partition: Partition, options: SharedOptions
+) -> PeriodRecord | None:
+    folder = build_month_folder(partition, options)
+    if options.record_name not in files.list_names(folder):
+        return None
+    with TemporaryDirectory() as staging:
+        path = files.fetch(f"{folder}/{options.record_name}", Path(staging))
+        return read_record(path, partition.key, options)
+
+
+def list_published_months(
+    files: SharedFiles, first_year: int, options: SharedOptions | None = None
+) -> tuple[PeriodRecord, ...]:
+    settings = options if options is not None else SharedOptions()
+    require_months_folder(files, settings)
+    years = find_years(files.list_names(settings.months_path), first_year)
+    partitions = (
+        partition
+        for year in years
+        for partition in list_year_months(files, year, settings)
+    )
+    records = (find_record(files, partition, settings) for partition in partitions)
+    return tuple(record for record in records if record is not None)
+
+
 @dataclass(slots=True, kw_only=True, frozen=True)
 class SharedSource:
     files: SharedFiles
@@ -171,6 +222,9 @@ class SharedSource:
 
     def read_month(self, partition: Partition) -> SharedMonth:
         return read_shared_month(self.files, partition, self.options)
+
+    def list_months(self, first_year: int) -> tuple[PeriodRecord, ...]:
+        return list_published_months(self.files, first_year, self.options)
 
 
 type SharedOpener = Callable[[], SharedSource]

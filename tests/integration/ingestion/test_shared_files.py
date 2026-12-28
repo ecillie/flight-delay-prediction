@@ -1,4 +1,4 @@
-"""Reading one synthetic month of the shared On-Time files."""
+"""Reading and listing synthetic months of the shared On-Time files."""
 
 import json
 from dataclasses import dataclass, field
@@ -20,7 +20,9 @@ from flightdelay.ingestion.on_time.shared import (
     SharedFiles,
     SharedFilesMissingError,
     SharedOptions,
+    SharedSource,
     VolumeFiles,
+    list_published_months,
     read_shared_month,
 )
 from flightdelay.storage.domain import Dataset, Partition
@@ -30,7 +32,6 @@ from flightdelay.storage.util import file_hash
 
 PUBLISHED = Partition(dataset=Dataset.FLIGHTS, year=2024, month=8)
 UNPUBLISHED = Partition(dataset=Dataset.FLIGHTS, year=2024, month=9)
-MONTH_FOLDER = "on_time/year=2024/month=08"
 
 
 def build_table(rows: int = 3) -> pa.Table:
@@ -45,14 +46,23 @@ def build_table(rows: int = 3) -> pa.Table:
 @dataclass(slots=True, kw_only=True, frozen=True)
 class SharedMonthFolder:
     root: Path
+    partition: Partition = PUBLISHED
+
+    @property
+    def folder(self) -> Path:
+        return self.root.joinpath(
+            "on_time",
+            f"year={self.partition.year}",
+            f"month={self.partition.month:02d}",
+        )
 
     @property
     def data(self) -> Path:
-        return self.root.joinpath(MONTH_FOLDER, "data.parquet")
+        return self.folder.joinpath("data.parquet")
 
     @property
     def record(self) -> Path:
-        return self.root.joinpath(MONTH_FOLDER, "record.json")
+        return self.folder.joinpath("record.json")
 
     @property
     def options(self) -> SharedOptions:
@@ -70,7 +80,7 @@ class SharedMonthFolder:
         self.record.write_text(
             json.dumps(
                 {
-                    "period": "2024-08",
+                    "period": self.partition.key,
                     "file": "data.parquet",
                     "rows": table.num_rows,
                     "sha256": file_hash(self.data),
@@ -86,6 +96,7 @@ class SharedMonthFolder:
 class FakeClient:
     contents: dict[str, bytes] = field(default_factory=dict)
     changes: list[str] = field(default_factory=list)
+    downloads: list[str] = field(default_factory=list)
     failure: Exception | None = None
     download_failure: Exception | None = None
 
@@ -110,6 +121,7 @@ class FakeClient:
             raise self.download_failure
         if file_path not in self.contents:
             raise NotFound("no file")
+        self.downloads.append(file_path)
         Path(destination).write_bytes(self.contents[file_path])
 
     def create_directory(self, directory_path: str) -> None:
@@ -131,15 +143,36 @@ def month(tmp_path: Path) -> SharedMonthFolder:
     return folder
 
 
-@pytest.fixture
-def client(month: SharedMonthFolder) -> FakeClient:
-    root = SharedOptions().root
+def mirror_folder(root: Path) -> FakeClient:
+    volume = SharedOptions().root
     return FakeClient(
         contents={
-            f"{root}/{path.relative_to(month.root).as_posix()}": path.read_bytes()
-            for path in (month.data, month.record)
+            f"{volume}/{path.relative_to(root).as_posix()}": path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
         }
     )
+
+
+@pytest.fixture
+def client(month: SharedMonthFolder) -> FakeClient:
+    return mirror_folder(month.root)
+
+
+@pytest.fixture
+def history(month: SharedMonthFolder) -> SharedMonthFolder:
+    for year, number in ((2025, 1), (2024, 10), (2024, 2), (2023, 12)):
+        partition = Partition(dataset=Dataset.FLIGHTS, year=year, month=number)
+        SharedMonthFolder(root=month.root, partition=partition).publish(build_table())
+    unrecorded = SharedMonthFolder(root=month.root, partition=UNPUBLISHED)
+    unrecorded.publish(build_table())
+    unrecorded.record.unlink()
+    return month
+
+
+@pytest.fixture
+def history_client(history: SharedMonthFolder) -> FakeClient:
+    return mirror_folder(history.root)
 
 
 class TestReading:
@@ -253,3 +286,55 @@ class TestRefusal:
 
         with pytest.raises(DataValidationError, match="unreadable"):
             read_shared_month(FolderFiles(), PUBLISHED, month.options)
+
+
+class TestListing:
+    expected = ["2024-02", "2024-08", "2024-10", "2025-01"]
+
+    def test_folder_months_in_calendar_order(self, history: SharedMonthFolder) -> None:
+        source = SharedSource(files=FolderFiles(), options=history.options)
+
+        records = source.list_months(2024)
+
+        assert [record.period for record in records] == self.expected
+        assert records[1] == PeriodRecord.model_validate(history.read_values())
+        assert records[1].sha256 == file_hash(history.data)
+
+    def test_client_listing_downloads_only_records(
+        self, history_client: FakeClient
+    ) -> None:
+        records = list_published_months(VolumeFiles(client=history_client), 2024)
+
+        assert [record.period for record in records] == self.expected
+        assert len(history_client.downloads) == len(self.expected)
+        assert all(path.endswith("/record.json") for path in history_client.downloads)
+        assert history_client.changes == []
+
+    def test_no_month_from_a_later_year(self, month: SharedMonthFolder) -> None:
+        assert list_published_months(FolderFiles(), 2025, month.options) == ()
+
+    @pytest.mark.parametrize("name", ["", "absent"])
+    def test_missing_folder(self, tmp_path: Path, name: str) -> None:
+        options = SharedOptions(root=str(tmp_path.joinpath(name)))
+
+        with pytest.raises(SharedFilesMissingError):
+            list_published_months(FolderFiles(), 2024, options)
+
+    def test_missing_volume(self) -> None:
+        with pytest.raises(SharedFilesMissingError):
+            list_published_months(VolumeFiles(client=FakeClient()), 2024)
+
+    @pytest.mark.parametrize(
+        ("changes", "reason"),
+        [
+            pytest.param({"period": "2024-07"}, "describes", id="period"),
+            pytest.param({"rows": "many"}, "unreadable", id="record"),
+        ],
+    )
+    def test_bad_record(
+        self, month: SharedMonthFolder, changes: dict[str, object], reason: str
+    ) -> None:
+        month.change_record(**changes)
+
+        with pytest.raises(DataValidationError, match=reason):
+            list_published_months(FolderFiles(), 2024, month.options)
