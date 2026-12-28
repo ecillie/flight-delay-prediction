@@ -31,7 +31,7 @@ empty on every other flight. No rows are dropped. The yearly airline table is in
 which includes every year before 2023, fails before anything is read.
 
 A month is rejected, with nothing published, if its checksum, row count, columns
-or types differ from what its record and `flights.json` say. A month with no
+or types differ from its record or from the schema in this repository. A month with no
 record is reported as `not_published`. A missing shared folder or volume is a
 failure. The manifest records the BTS URL, both checksums, the download time and
 the shared path.
