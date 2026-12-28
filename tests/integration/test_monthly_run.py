@@ -278,6 +278,8 @@ class TestFirstCleanMachine:
         )
         fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
         assert [path for path in fetched if "/raw/bts/" in path] == [
+            f"{JANUARY}/record.json",
+            f"{JANUARY}/data.parquet",
             f"{FEBRUARY}/record.json",
             f"{FEBRUARY}/data.parquet",
             f"{JANUARY}/record.json",
@@ -286,6 +288,7 @@ class TestFirstCleanMachine:
             f"{FEBRUARY}/data.parquet",
         ]
         assert first_run.printed["collected"] == [
+            "flights/2023-01",
             "flights/2023-02",
             "airports/current",
             "weather/2023/ORD",
@@ -298,10 +301,13 @@ class TestSecondCleanMachine:
         assert second_run.code == 0
         assert second_run.status("state", "restore") == "done"
         assert second_run.addresses == ()
-        assert second_run.printed["collected"] == []
+        assert second_run.printed["collected"] == [
+            "flights/2023-01",
+            "flights/2023-02",
+        ]
 
     @pytest.mark.usefixtures("second_run")
-    def test_keeps_legacy_rows_and_leaves_nothing_behind(
+    def test_state_drops_flights_and_leaves_nothing_behind(
         self,
         workspace: FakeWorkspace,
         computer: Machine,
@@ -310,13 +316,16 @@ class TestSecondCleanMachine:
     ) -> None:
         version = read_latest_state(workspace.files)
         assert version is not None
-        legacy = {
-            record.partition_key: record.legacy_rows
-            for record in version.records
-            if record.dataset == Dataset.FLIGHTS
-        }
         assert computer.legacy_rows() == {"2023-01": 3}
-        assert legacy == computer.legacy_rows() | {"2023-02": 0}
+        assert [
+            f"{record.dataset}/{record.partition_key}" for record in version.records
+        ] == [
+            "airports/current",
+            "weather/2023/ATL",
+            "weather/2023/JFK",
+            "weather/2023/ORD",
+            "weather_year/2023",
+        ]
         assert not first_clean.root.exists()
         assert not second_clean.root.exists()
 

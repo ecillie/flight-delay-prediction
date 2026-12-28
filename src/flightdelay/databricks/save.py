@@ -22,6 +22,7 @@ from flightdelay.databricks.state import (
     StateVersion,
     add_state,
     find_latest_number,
+    select_state_records,
 )
 from flightdelay.storage.errors import IntegrityError
 from flightdelay.storage.schemas import FileInfo, PartitionRecord
@@ -166,7 +167,7 @@ def save_state(
     latest = find_latest_number(files, settings)
     if latest != expected:
         raise NewerStateError(number=max(latest or 0, expected or 0))
-    records = store.manifest.records()
+    records = select_state_records(store.manifest.records())
     if after is not None and set(records) == set(after.records):
         logger.info("nothing new to save since state %d", after.number)
         return SaveResult(
