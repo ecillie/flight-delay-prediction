@@ -126,6 +126,7 @@ class Collection:
         return collect_missing_weather(
             self.store,
             self.downloader,
+            self.open_source,
             run_range.weather_years,
             run_range.skipped_years,
             current_year=run_range.current_year,
