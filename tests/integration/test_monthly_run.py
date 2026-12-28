@@ -266,7 +266,7 @@ def second_run(first_run: Outcome, second_clean: Machine) -> Outcome:
 
 
 class TestFirstCleanMachine:
-    def test_requests_only_the_missing_month_and_its_weather(
+    def test_requests_only_the_new_airport_weather(
         self, first_copy: Outcome, first_run: Outcome, workspace: FakeWorkspace
     ) -> None:
         assert first_copy.code == 0
@@ -279,17 +279,12 @@ class TestFirstCleanMachine:
         fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
         assert [path for path in fetched if "/raw/bts/" in path] == [
             f"{JANUARY}/record.json",
-            f"{JANUARY}/data.parquet",
-            f"{FEBRUARY}/record.json",
-            f"{FEBRUARY}/data.parquet",
-            f"{JANUARY}/record.json",
             f"{FEBRUARY}/record.json",
             f"{FEBRUARY}/record.json",
             f"{FEBRUARY}/data.parquet",
         ]
+        assert first_run.printed["skipped"] == ["flights"]
         assert first_run.printed["collected"] == [
-            "flights/2023-01",
-            "flights/2023-02",
             "airports/current",
             "weather/2023/ORD",
             "weather_year/2023",
@@ -301,10 +296,8 @@ class TestSecondCleanMachine:
         assert second_run.code == 0
         assert second_run.status("state", "restore") == "done"
         assert second_run.addresses == ()
-        assert second_run.printed["collected"] == [
-            "flights/2023-01",
-            "flights/2023-02",
-        ]
+        assert second_run.printed["collected"] == []
+        assert second_run.printed["skipped"] == ["flights"]
 
     @pytest.mark.usefixtures("second_run")
     def test_state_drops_flights_and_leaves_nothing_behind(
@@ -338,6 +331,25 @@ class TestSecondCleanMachine:
             f"{MANIFESTS}/00000001.json",
             f"{MANIFESTS}/00000002.json",
         ]
+
+
+class TestDamagedFlightMonth:
+    @pytest.fixture
+    def damaged_january(
+        self, february_published: None, workspace: FakeWorkspace
+    ) -> None:
+        workspace.files.contents[f"{JANUARY}/data.parquet"] = b"damaged"
+
+    @pytest.mark.usefixtures("damaged_january")
+    def test_does_not_hold_back_the_job(
+        self, first_clean: Machine, workspace: FakeWorkspace
+    ) -> None:
+        outcome = first_clean.ingest("--from", "2023-01", "--until", "2023-02")
+        assert outcome.code == 0
+        assert outcome.printed["failed"] == []
+        assert outcome.status("databricks", "job") == "done"
+        fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
+        assert f"{JANUARY}/data.parquet" not in fetched
 
 
 class TestFailedRestore:

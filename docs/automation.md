@@ -11,8 +11,8 @@ gh workflow run gather.yml
 
 Only one run is active at a time, and a new one waits for it. A failed run shows
 as failed in the Actions tab and can be rerun there: it restores the saved state
-and collects what is still missing. The repository is public, so its run logs
-are too. GitHub turns off schedules in a public repository after 60 days without
+and collects what is still missing, except flights. The repository is public, so
+its run logs are too. GitHub turns off schedules in a public repository after 60 days without
 activity; turn the workflow on again in the Actions tab.
 
 ## Repository secrets
@@ -43,16 +43,21 @@ a temporary folder that is deleted when the run ends, so `--root` is not used. A
 saved partition is not collected again, and a saved file is downloaded only when
 a step has to read it. `--first-copy` is the exception: it reads `--root`.
 
-`ingest` reads flight months from the volume `workspace.raw.bts` with the same
-Databricks login, or from a folder given with `--shared-root`; see
-[Collection](collection.md). It never writes there.
+With the upload on, `ingest` does not collect flights, whether or not it is given
+`--source flights` or `--first-copy`, and reports `flights` as skipped. It still
+reads the shared months, for the airport codes and the current year's weather end
+date, from the volume `workspace.raw.bts` with the same Databricks login, or from
+a folder given with `--shared-root`; see [Collection](collection.md). It never
+writes there.
 
 `uv run flightdelay ingest` and `python -m flightdelay.ingestion.run_all` do the
 same work. They read the stored state, collect what it lacks, save the state,
-upload the raw files of the whole store to
+upload the raw weather and airport files of the whole store to
 `/Volumes/workspace/default/raw_data`, then start one existing Databricks job
 and exit without waiting for it. Limits such as `--source` affect collection
-only; the upload always covers the whole store.
+only; the upload always covers all weather and airports in the store. The saved
+state and the upload do not include flights, and flight files already on the
+volume are left alone.
 
 The settings are read from the environment only. `DATABRICKS_HOST` or
 `DATABRICKS_CONFIG_PROFILE` turns the upload on. With neither set, both the
@@ -75,10 +80,10 @@ flight.
 The upload sends only the files the manifest names. For weather, that is the
 yearly compacted file when it is current, otherwise that year's airport files.
 A file already in the volume with the same size is not sent again. After the
-uploads, other files in the flights, weather and airports folders are deleted.
-If the volume holds a month, a weather year or an airport list that the local
-store lacks, or a file in another layout, nothing is changed, the files are
-listed, and the job is not started.
+uploads, other files in the weather and airports folders are deleted. If those
+folders hold a weather year or an airport list that the local store lacks, or a
+file in another layout, nothing is changed, the files are listed, and the job is
+not started.
 
 The logged report has a `databricks` part with the upload and the job, each
 marked `done`, `skipped`, `held_back` or `failed`. After a failed collection, the
