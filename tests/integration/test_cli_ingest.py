@@ -311,7 +311,11 @@ class TestIngest:
     def test_complete_run_needs_no_databricks_client(
         self, complete_lake: CommandLine, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        code = main(["ingest", "--root", str(complete_lake.root), *JANUARY_ARGUMENTS])
+        root = str(complete_lake.root)
+        shared = str(complete_lake.shared)
+        code = main(
+            ["ingest", "--root", root, "--shared-root", shared, *JANUARY_ARGUMENTS]
+        )
         assert code == 0
         assert read_report(capsys) == report_complete(*LABELS).printed
 

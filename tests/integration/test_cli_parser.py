@@ -14,7 +14,7 @@ COMMAND_FLAGS = {
         "--force",
         "--debug",
     ),
-    Command.AIRPORTS: ("--root", "--force", "--debug"),
+    Command.AIRPORTS: ("--root", "--shared-root", "--force", "--debug"),
     Command.WEATHER: ("--root", "--year", "--airport", "--force", "--debug"),
     Command.COMPACT: ("--root", "--year", "--force", "--debug"),
     Command.AUDIT: ("--root", "--debug"),

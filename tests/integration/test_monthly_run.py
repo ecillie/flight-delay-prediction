@@ -42,6 +42,7 @@ NOTEBOOKS = (
     "03_gold_feature_engineering",
 )
 MANIFESTS = StateOptions().manifests_path
+JANUARY = f"{SharedOptions().months_path}/year=2023/month=01"
 FEBRUARY = f"{SharedOptions().months_path}/year=2023/month=02"
 AIRPORT_LIST = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 WEATHER_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
@@ -181,9 +182,9 @@ def workspace(
     marketing_frame: pd.DataFrame,
 ) -> FakeWorkspace:
     fake = FakeWorkspace()
-    february = SharedFolder(root=tmp_path.joinpath("february"))
-    february.publish(marketing_frame.assign(Dest=["JFK", "ATL", "ORD"]), month=2)
-    february.copy_to_volume(fake.files)
+    january = SharedFolder(root=tmp_path.joinpath("january"))
+    january.publish(marketing_frame)
+    january.copy_to_volume(fake.files)
     monkeypatch.setenv("DATABRICKS_HOST", "https://secret-workspace.invalid")
     monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", "77")
     monkeypatch.setattr(databricks.sdk, "WorkspaceClient", fake.connect)
@@ -240,7 +241,22 @@ def first_copy(workspace: FakeWorkspace, computer: Machine) -> Outcome:
 
 
 @pytest.fixture
-def first_run(first_copy: Outcome, first_clean: Machine) -> Outcome:
+def february_published(
+    first_copy: Outcome,
+    workspace: FakeWorkspace,
+    tmp_path: Path,
+    marketing_frame: pd.DataFrame,
+) -> None:
+    february = SharedFolder(root=tmp_path.joinpath("february"))
+    february.publish(marketing_frame.assign(Dest=["JFK", "ATL", "ORD"]), month=2)
+    february.copy_to_volume(workspace.files)
+    workspace.files.calls.clear()
+
+
+@pytest.fixture
+def first_run(
+    first_copy: Outcome, february_published: None, first_clean: Machine
+) -> Outcome:
     return first_clean.ingest("--from", "2023-01", "--until", "2023-02")
 
 
@@ -262,6 +278,10 @@ class TestFirstCleanMachine:
         )
         fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
         assert [path for path in fetched if "/raw/bts/" in path] == [
+            f"{FEBRUARY}/record.json",
+            f"{FEBRUARY}/data.parquet",
+            f"{JANUARY}/record.json",
+            f"{FEBRUARY}/record.json",
             f"{FEBRUARY}/record.json",
             f"{FEBRUARY}/data.parquet",
         ]

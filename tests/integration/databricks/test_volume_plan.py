@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from conftest import PayloadDownloader
+from conftest import PayloadDownloader, SharedFolder
 
 from flightdelay.databricks.domain import (
     Blocker,
@@ -28,8 +28,9 @@ def published_store(
     published_flights: Store,
     published_weather: Store,
     airport_downloader: PayloadDownloader,
+    shared_folder: SharedFolder,
 ) -> Store:
-    collect_airports(published_flights, airport_downloader)
+    collect_airports(published_flights, airport_downloader, shared_folder.open)
     return published_flights
 
 

@@ -117,7 +117,7 @@ class Collection:
 
     def airports(self, run_range: RunRange) -> RunReport:
         prior = self.store.manifest.get(Partition(dataset=Dataset.AIRPORTS))
-        record = collect_airports(self.store, self.downloader)
+        record = collect_airports(self.store, self.downloader, self.open_source)
         if prior is not None and prior.generation == record.generation:
             return RunReport(already_complete=(Source.AIRPORTS.label,))
         return RunReport(collected=(Source.AIRPORTS.label,))
