@@ -49,6 +49,7 @@ COLLECTED = [
     "weather/2023/JFK",
     "weather_year/2023",
 ]
+SAVED = COLLECTED[1:]
 
 
 @dataclass(slots=True, kw_only=True)
@@ -222,6 +223,11 @@ def failing_flights(monkeypatch: pytest.MonkeyPatch, web: FakeWeb) -> None:
     web.airports = b"not,airports\n1,2\n"
 
 
+@pytest.fixture
+def failing_weather(web: FakeWeb) -> None:
+    web.weather = b"not weather"
+
+
 class TestConfiguredRun:
     @pytest.mark.usefixtures("stored_state")
     def test_restores_before_downloading_and_saves_before_uploading(
@@ -244,7 +250,7 @@ class TestConfiguredRun:
             "status": "done",
             "reason": None,
             "number": 2,
-            "uploaded": 2 * len(COLLECTED),
+            "uploaded": 2 * len(SAVED),
             "already_present": 0,
         }
 
@@ -265,9 +271,11 @@ class TestConfiguredRun:
         }
         assert version is not None
         assert version.number == 1
-        assert len(version.records) == len(COLLECTED)
+        assert [
+            f"{record.dataset}/{record.partition_key}" for record in version.records
+        ] == sorted(SAVED)
 
-    @pytest.mark.usefixtures("stored_state", "failing_flights")
+    @pytest.mark.usefixtures("stored_state", "failing_weather")
     def test_partly_failed_collection_saves_the_completed_partitions(
         self, ingest: Ingest, workspace: FakeWorkspace
     ) -> None:
@@ -281,7 +289,7 @@ class TestConfiguredRun:
             "job": "held_back",
         }
         assert version is not None
-        assert [record.partition_key for record in version.records] == ["2023-01"]
+        assert [record.partition_key for record in version.records] == ["current"]
 
 
 class TestNothingKeptLocally:
@@ -304,7 +312,7 @@ class TestNothingKeptLocally:
 
         fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
         assert outcome.code == 0
-        assert outcome.printed["collected"] == []
+        assert outcome.printed["collected"] == ["flights/2023-01"]
         assert web.calls_before == []
         assert [path for path in fetched if "/flights/" in path] == []
         assert [path for path in fetched if "/weather/" in path] == []

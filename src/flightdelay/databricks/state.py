@@ -21,6 +21,7 @@ from flightdelay.databricks.services import (
     list_entries,
     translate_failures,
 )
+from flightdelay.storage.domain import Dataset
 from flightdelay.storage.schemas import PartitionRecord
 
 
@@ -58,6 +59,12 @@ class StateManifest(BaseModel):
     records: tuple[PartitionRecord, ...]
 
 
+def select_state_records(
+    records: Iterable[PartitionRecord],
+) -> tuple[PartitionRecord, ...]:
+    return tuple(record for record in records if record.dataset != Dataset.FLIGHTS)
+
+
 def get_manifest_name(number: int) -> str:
     return f"{number:08d}.json"
 
@@ -93,7 +100,8 @@ def read_state(files: StateFiles, number: int, options: StateOptions) -> StateVe
         raise ManifestUnreadableError(name=name) from err
     if manifest.schema_version != options.schema_version:
         raise ManifestUnreadableError(name=name)
-    return StateVersion(number=number, records=manifest.records)
+    records = select_state_records(manifest.records)
+    return StateVersion(number=number, records=records)
 
 
 def read_latest_state(
