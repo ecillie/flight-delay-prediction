@@ -1,8 +1,8 @@
 # FlightDelayModel
 
 Flight-delay collection and research. BTS flight, airport and weather data is
-stored as Parquet with a SQLite ingestion manifest, delivered to Databricks each
-month by GitHub Actions, and read by research notebooks.
+stored as Parquet with a SQLite ingestion manifest and read by research notebooks.
+GitHub Actions delivers weather and airport data to Databricks each month.
 
 ## Quick start
 
@@ -16,8 +16,8 @@ uv run flightdelay ingest
 ```
 
 `ingest` collects what is missing from January 2023 on. With Databricks
-configured it also restores and saves state, uploads and starts the job; see
-[Automation](docs/automation.md).
+configured it also restores and saves state, uploads and starts the job, and does
+not collect flights; see [Automation](docs/automation.md).
 
 Check the code with:
 
