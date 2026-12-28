@@ -28,6 +28,9 @@ from flightdelay.databricks.state import (
     add_state,
     read_latest_state,
 )
+from flightdelay.ingestion.weather.schemas import WeatherResponse
+from flightdelay.ingestion.weather.transforms import prepare_weather_batches
+from flightdelay.storage.domain import Dataset, Partition
 from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import Store
 
@@ -90,9 +93,18 @@ def files() -> FakeFiles:
 
 @pytest.fixture
 def records(
-    published_flights: Store, published_weather: Store
+    published_weather: Store, weather_body: dict[str, object]
 ) -> tuple[PartitionRecord, ...]:
-    return published_flights.manifest.records()
+    partition = Partition(dataset=Dataset.WEATHER, year=2023, airport="JFK")
+    pairs = prepare_weather_batches(
+        WeatherResponse.model_validate(weather_body),
+        partition,
+        40.6,
+        -73.7,
+        published_weather.options.batch_rows,
+    )
+    published_weather.publish(partition, pairs, provenance={"source": "fixture"})
+    return published_weather.manifest.records()
 
 
 @pytest.fixture

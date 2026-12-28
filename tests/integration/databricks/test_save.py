@@ -4,6 +4,8 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+import pandas as pd
+import pyarrow as pa
 import pytest
 from conftest import FakeStateClient
 from databricks.sdk.errors import DatabricksError, PermissionDenied
@@ -22,6 +24,7 @@ from flightdelay.databricks.state import (
     add_state,
     read_latest_state,
 )
+from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.schemas import WeatherResponse
 from flightdelay.ingestion.weather.transforms import prepare_weather_batches
 from flightdelay.storage.domain import Dataset, Partition
@@ -84,9 +87,17 @@ def filled_store(published_flights: Store, published_weather: Store) -> Store:
     return published_weather
 
 
+def list_kept_records(store: Store) -> tuple[PartitionRecord, ...]:
+    return tuple(
+        record
+        for record in store.manifest.records()
+        if record.dataset != Dataset.FLIGHTS
+    )
+
+
 @pytest.fixture
 def records(filled_store: Store) -> tuple[PartitionRecord, ...]:
-    return filled_store.manifest.records()
+    return list_kept_records(filled_store)
 
 
 @pytest.fixture
@@ -127,7 +138,7 @@ class TestSave:
 
         assert result == SaveResult(
             version=StateVersion(number=1, records=records),
-            uploaded=4,
+            uploaded=2,
             already_present=0,
             added=True,
         )
@@ -150,7 +161,7 @@ class TestSave:
             for index, (action, path) in enumerate(state_client.calls)
             if action == VolumeAction.UPLOAD and path.endswith(".parquet")
         )
-        assert actions[last_data + 1 : manifest].count(VolumeAction.LIST) == 4
+        assert actions[last_data + 1 : manifest].count(VolumeAction.LIST) == 2
 
     def test_folders_are_created_before_their_uploads(
         self, filled_store: Store, state_client: FaultyStateClient
@@ -174,7 +185,7 @@ class TestSave:
         assert (result.version.number, result.uploaded, result.already_present) == (
             2,
             2,
-            4,
+            2,
         )
         assert uploaded_data(state_client) == added_paths
 
@@ -203,7 +214,7 @@ class TestSave:
         result = save_state(filled_store, state_client, after=saved)
 
         assert result == SaveResult(
-            version=saved, uploaded=0, already_present=4, added=False
+            version=saved, uploaded=0, already_present=2, added=False
         )
         assert state_client.calls == [(VolumeAction.LIST, MANIFESTS)]
         assert state_client.contents == before
@@ -220,17 +231,82 @@ class TestSave:
             filled_store,
             state_client,
             after=None,
-            transfer=TransferOptions(progress_interval=2),
+            transfer=TransferOptions(progress_interval=1),
         )
 
         messages = [record.getMessage() for record in caplog.records]
-        assert messages[0].startswith("saving state 1: 4 files, ")
+        assert messages[0].startswith("saving state 1: 2 files, ")
         assert messages[0].endswith(" MB to upload")
         assert messages[1:] == [
-            "uploaded 2 of 4 files",
-            "uploaded 4 of 4 files",
-            "saved state 1: 4 files uploaded, 0 already present",
+            "uploaded 1 of 2 files",
+            "uploaded 2 of 2 files",
+            "saved state 1: 2 files uploaded, 0 already present",
         ]
+
+
+class TestFlightsLeftOut:
+    @pytest.fixture
+    def flight_record(
+        self, filled_store: Store, flight_partition: Partition
+    ) -> PartitionRecord:
+        record = filled_store.manifest.get(flight_partition)
+        assert record is not None
+        return record
+
+    @pytest.fixture(params=["missing", "modified"])
+    def unusable_flight_file(
+        self,
+        request: pytest.FixtureRequest,
+        filled_store: Store,
+        flight_record: PartitionRecord,
+    ) -> None:
+        path = filled_store.resolve(flight_record.raw.relative_path)
+        if request.param == "missing":
+            path.unlink()
+            return
+        os.utime(path, ns=(0, 0))
+
+    @pytest.fixture
+    def new_flight_month(self, filled_store: Store, flight_frame: pd.DataFrame) -> None:
+        partition = Partition(dataset=Dataset.FLIGHTS, year=2023, month=2)
+        frame = flight_frame.assign(Month=2, FlightDate="2023-02-01")
+        pair = prepare_flight_pair(frame, partition, 1, pa.array([30, 31, 32]))
+        filled_store.publish(partition, (pair,), provenance={"source": "new"})
+
+    def test_no_flight_file_or_record_is_saved(
+        self,
+        filled_store: Store,
+        state_client: FaultyStateClient,
+        flight_record: PartitionRecord,
+    ) -> None:
+        save_state(filled_store, state_client, after=None)
+
+        version = read_latest_state(state_client)
+        assert version is not None
+        assert [record.dataset for record in version.records] == [Dataset.WEATHER]
+        uploads = state_client.called_paths(VolumeAction.UPLOAD)
+        assert [path for path in uploads if "/flights/" in path] == []
+        assert b"flights" not in state_client.contents[FIRST]
+
+    @pytest.mark.usefixtures("unusable_flight_file")
+    def test_unusable_flight_file_does_not_stop_a_save(
+        self, filled_store: Store, state_client: FaultyStateClient
+    ) -> None:
+        result = save_state(filled_store, state_client, after=None)
+
+        assert (result.uploaded, result.added) == (2, True)
+
+    @pytest.mark.usefixtures("new_flight_month")
+    def test_only_new_flights_add_no_state(
+        self,
+        filled_store: Store,
+        state_client: FaultyStateClient,
+        saved: StateVersion,
+    ) -> None:
+        result = save_state(filled_store, state_client, after=saved)
+
+        assert (result.version, result.added) == (saved, False)
+        assert state_client.calls == [(VolumeAction.LIST, MANIFESTS)]
 
 
 class TestFailedPartWay:
