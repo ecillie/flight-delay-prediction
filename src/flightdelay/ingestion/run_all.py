@@ -84,6 +84,7 @@ class CommandOptions:
 class CollectionOptions:
     run_range: RunRange
     sources: tuple[Source, ...] = tuple(Source)
+    skipped: tuple[Source, ...] = ()
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -94,7 +95,10 @@ class Collection:
 
     def run(self, options: CollectionOptions) -> RunReport:
         reports = (
-            self.collect_source(source, options.run_range) for source in options.sources
+            RunReport(skipped=(source.label,))
+            if source in options.skipped
+            else self.collect_source(source, options.run_range)
+            for source in options.sources
         )
         return reduce(RunReport.combine, reports, RunReport())
 
@@ -185,7 +189,10 @@ def collect_sources(
             downloader=downloader,
             open_source=cache(partial(open_shared_source, command.shared_root)),
         )
-        options = CollectionOptions(run_range=run_range, sources=command.sources)
+        skipped = (Source.FLIGHTS,) if is_upload_enabled(os.environ) else ()
+        options = CollectionOptions(
+            run_range=run_range, sources=command.sources, skipped=skipped
+        )
         return collection.run(options)
 
 

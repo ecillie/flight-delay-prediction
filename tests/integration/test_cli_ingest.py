@@ -362,6 +362,8 @@ class TestDatabricksSteps:
     ) -> None:
         outcome = command_line.ingest()
         assert outcome.code == 0
+        assert outcome.printed["skipped"] == ["flights"]
+        assert outcome.printed["collected"] == list(LABELS[1:])
         assert outcome.printed["databricks"] == {
             "upload": upload_part(
                 "done", uploaded=STORE_FILES, deleted=0, already_present=0

@@ -15,9 +15,10 @@ from `/Volumes/workspace/default/raw_data/_state` and saves new ones after
 collecting. The notebooks do not read this folder, and the raw upload does not
 touch it.
 
-The state holds the raw and cleaned files, and one numbered manifest per save in
-`manifests`. The highest number is the current state. Nothing in it is ever
-deleted, so it grows by up to about 100 MB a month.
+The state holds the raw and cleaned weather and airport files, and one numbered
+manifest per save in `manifests`. The highest number is the current state. It
+does not include flights; flight files already in the folder are left alone.
+Nothing in it is ever deleted, so it grows as new files are saved.
 
 The stored state is the only copy a normal run uses. Data in a local `data/`
 folder is neither read nor changed.
@@ -42,7 +43,7 @@ past it.
 
 If another run saved newer state first, the save is refused and the upload and
 job are held back. Run `ingest` again: it restores the newer state and collects
-what is still missing.
+what is still missing, except flights.
 
 After any other failed save, the upload and job still run, and the report
 exits 1. The new data is deleted with the temporary folder, so run `ingest`
