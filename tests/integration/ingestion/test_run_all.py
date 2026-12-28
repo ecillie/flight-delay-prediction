@@ -108,12 +108,13 @@ class TestCollection:
         self,
         complete_store: Store,
         downloader: SourceDownloader,
+        shared_folder: SharedFolder,
         options: CollectionOptions,
     ) -> None:
         collection = Collection(
             store=complete_store,
             downloader=downloader,
-            open_source=refuse_shared_source,
+            open_source=shared_folder.open,
         )
         report = collection.run(options)
         assert report == RunReport(already_complete=LABELS)
@@ -131,14 +132,16 @@ class TestCollection:
         self,
         complete_store: Store,
         downloader: SourceDownloader,
+        shared_folder: SharedFolder,
         options: CollectionOptions,
         source: Source,
         labels: tuple[str, ...],
     ) -> None:
+        opener = (
+            shared_folder.open if source == Source.AIRPORTS else refuse_shared_source
+        )
         collection = Collection(
-            store=complete_store,
-            downloader=downloader,
-            open_source=refuse_shared_source,
+            store=complete_store, downloader=downloader, open_source=opener
         )
         report = collection.run(replace(options, sources=(source,)))
         assert report == RunReport(already_complete=labels)
@@ -166,10 +169,16 @@ class TestCollection:
         ]
         assert report.failed[1].reason.startswith("MissingDatasetError")
 
+    @pytest.fixture
+    def unpublished_folder(self, tmp_path: Path) -> SharedFolder:
+        folder = SharedFolder(root=tmp_path.joinpath("unpublished"))
+        Path(folder.options.months_path).mkdir(parents=True)
+        return folder
+
     @pytest.mark.parametrize(
         ("source", "label"),
         [
-            pytest.param(Source.AIRPORTS, "airports/current", id="no-flights"),
+            pytest.param(Source.AIRPORTS, "airports/current", id="no-months"),
             pytest.param(Source.WEATHER, "weather", id="no-airports"),
         ],
     )
@@ -177,12 +186,13 @@ class TestCollection:
         self,
         store: Store,
         downloader: SourceDownloader,
+        unpublished_folder: SharedFolder,
         options: CollectionOptions,
         source: Source,
         label: str,
     ) -> None:
         collection = Collection(
-            store=store, downloader=downloader, open_source=refuse_shared_source
+            store=store, downloader=downloader, open_source=unpublished_folder.open
         )
         report = collection.run(replace(options, sources=(source,)))
         assert [failure.label for failure in report.failed] == [label]
@@ -234,10 +244,14 @@ class TestMain:
         monkeypatch.setattr(requests.Session, "get", refuse_request)
 
     def test_prints_report_and_succeeds(
-        self, complete_store: Store, capsys: pytest.CaptureFixture[str]
+        self,
+        complete_store: Store,
+        shared_folder: SharedFolder,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         root = str(complete_store.options.root)
-        code = main(["--root", root, *JANUARY_ARGUMENTS])
+        shared = str(shared_folder.root)
+        code = main(["--root", root, "--shared-root", shared, *JANUARY_ARGUMENTS])
         assert code == 0
         assert read_report(capsys) == {
             "collected": [],

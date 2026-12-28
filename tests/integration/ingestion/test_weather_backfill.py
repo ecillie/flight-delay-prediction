@@ -6,6 +6,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import requests
+from conftest import SharedFolder
 
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
@@ -61,8 +62,12 @@ def read_source_keys(store: Store, year: int) -> set[str]:
 
 
 @pytest.fixture
-def airport_store(published_flights: Store, airport_downloader: Downloader) -> Store:
-    collect_airports(published_flights, airport_downloader)
+def airport_store(
+    published_flights: Store,
+    airport_downloader: Downloader,
+    shared_folder: SharedFolder,
+) -> Store:
+    collect_airports(published_flights, airport_downloader, shared_folder.open)
     return published_flights
 
 

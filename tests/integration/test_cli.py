@@ -97,8 +97,12 @@ def command_line(store: Store, capsys: pytest.CaptureFixture[str]) -> CommandLin
 
 
 @pytest.fixture
-def stored_airports(published_flights: Store, airport_downloader: Downloader) -> Store:
-    collect_airports(published_flights, airport_downloader)
+def stored_airports(
+    published_flights: Store,
+    airport_downloader: Downloader,
+    shared_folder: SharedFolder,
+) -> Store:
+    collect_airports(published_flights, airport_downloader, shared_folder.open)
     return published_flights
 
 
@@ -155,19 +159,27 @@ class TestCollectFlights:
 
 
 class TestCollectAirports:
+    @pytest.fixture
+    def arguments(self, shared_folder: SharedFolder) -> tuple[str, ...]:
+        return ("collect-airports", "--shared-root", str(shared_folder.root))
+
     def test_prints_the_collected_reference(
-        self, published_flights: Store, command_line: CommandLine
+        self, store: Store, command_line: CommandLine, arguments: tuple[str, ...]
     ) -> None:
-        outcome = command_line.run("collect-airports")
-        assert outcome == summarize_stored(published_flights, AIRPORTS, 2)
+        outcome = command_line.run(*arguments)
+        assert outcome == summarize_stored(store, AIRPORTS, 2)
 
     def test_downloads_again_only_when_forced(
-        self, stored_airports: Store, command_line: CommandLine, web: FakeWeb
+        self,
+        stored_airports: Store,
+        command_line: CommandLine,
+        web: FakeWeb,
+        arguments: tuple[str, ...],
     ) -> None:
-        repeated = command_line.run("collect-airports")
+        repeated = command_line.run(*arguments)
         assert repeated == summarize_stored(stored_airports, AIRPORTS, 2)
         assert web.requested == []
-        forced = command_line.run("collect-airports", "--force")
+        forced = command_line.run(*arguments, "--force")
         assert forced.printed["generation"] != repeated.printed["generation"]
         assert len(web.requested) == 1
 

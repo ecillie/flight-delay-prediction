@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from conftest import PayloadDownloader
+from conftest import PayloadDownloader, SharedFolder
 from databricks.sdk.errors import DatabricksError, NotFound, PermissionDenied
 from databricks.sdk.mixins.files import FilesExt
 from databricks.sdk.service.files import DirectoryEntry
@@ -120,8 +120,9 @@ def published_store(
     published_flights: Store,
     published_weather: Store,
     airport_downloader: PayloadDownloader,
+    shared_folder: SharedFolder,
 ) -> Store:
-    collect_airports(published_flights, airport_downloader)
+    collect_airports(published_flights, airport_downloader, shared_folder.open)
     return published_flights
 
 

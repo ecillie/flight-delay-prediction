@@ -89,8 +89,11 @@ class Pipeline:
         )
 
     def airports(self, options: RunOptions) -> dict[str, object]:
+        open_source = partial(open_shared_source, options.shared_root)
         return record_summary(
-            collect_airports(self.store, self.downloader, force=options.force)
+            collect_airports(
+                self.store, self.downloader, open_source, force=options.force
+            )
         )
 
     def weather(self, options: RunOptions) -> dict[str, object]:
@@ -173,7 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (Command.FLIGHTS, Command.WEATHER, Command.COMPACT):
         parsers[command].add_argument("--year", type=int)
     parsers[Command.FLIGHTS].add_argument("--month", type=int)
-    add_shared_root_argument(parsers[Command.FLIGHTS])
+    for command in (Command.FLIGHTS, Command.AIRPORTS):
+        add_shared_root_argument(parsers[command])
     parsers[Command.WEATHER].add_argument("--airport")
     for command in (
         Command.FLIGHTS,
