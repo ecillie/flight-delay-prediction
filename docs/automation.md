@@ -77,12 +77,26 @@ it. Other tasks in the job are ignored. If the job does not meet this, it is not
 started. The gold notebook saves `workspace.gold.flight_features`, one row per
 flight.
 
-The job's bronze step reads flights from the shared volume, in
-`/Volumes/workspace/raw/bts/on_time`, not from the uploaded files. Whoever the
-job runs as needs `USE CATALOG` on `workspace`, `USE SCHEMA` on `workspace.raw`
-and `READ VOLUME` on `workspace.raw.bts`. Before the job runs, the shared months
-must hold every month from 2023 on: the step replaces `workspace.bronze.flights`
-with the months published there and does not check for gaps.
+The job's bronze step makes `workspace.bronze.flights` a view over the shared
+monthly files in `/Volumes/workspace/raw/bts/on_time`, not over the uploaded
+files, and stores no copy of the flights. Weather and airports are still written
+as tables. Whoever the job runs as needs `USE CATALOG` on `workspace`, `USE
+SCHEMA` on `workspace.raw` and `READ VOLUME` on `workspace.raw.bts`. Before the
+job runs, the shared months must hold every month from 2023 on: the view covers
+the months published when the step ran and does not check for gaps.
+
+Each run replaces the view, so a newly published month appears after the next
+run. The files are read when the view is queried: a corrected month shows at
+once, and a removed one makes queries fail until the step runs again.
+`_ingested_at` is the time the step last replaced the view.
+
+`workspace.bronze.flights` used to be a table. The step never drops anything, and
+it fails while a table holds that name. Before importing this version of
+`01_bronze_raw_data_ingestion`, get the owner's approval and drop the table once:
+
+```sql
+DROP TABLE workspace.bronze.flights;
+```
 
 The upload sends only the files the manifest names. For weather, that is the
 yearly compacted file when it is current, otherwise that year's airport files.
