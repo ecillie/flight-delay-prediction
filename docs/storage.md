@@ -31,10 +31,9 @@ Weather compaction combines committed airport/year files, sorted by airport and
 timestamp. If an airport is updated later, readers use the current airport files
 until compaction is rerun, preventing stale results or double counting.
 
-Fresh BTS downloads have batch-local `record_id` and `source_record_number`
-fields, deterministic for the same CSV row order. Their `source_rowid` is null
-because a downloaded
-CSV cannot establish the original SQLite row ID. Historical conversion supplies
+Flight months read from the shared files have batch-local `record_id` and
+`source_record_number` fields, deterministic for the same row order. Their
+`source_rowid` is null because a shared file cannot establish the original SQLite row ID. Historical conversion supplies
 the original IDs. Collectors refuse to replace a migrated legacy-ID batch with a
 new download; restore or reconvert it from the original database instead.
 
