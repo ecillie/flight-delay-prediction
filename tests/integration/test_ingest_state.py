@@ -9,7 +9,7 @@ from pathlib import Path
 import databricks.sdk
 import pytest
 import requests
-from conftest import FakeStateClient, read_report
+from conftest import FakeStateClient, SharedFolder, read_report
 from databricks.sdk.errors import PermissionDenied
 from databricks.sdk.service.jobs import (
     Job,
@@ -120,7 +120,6 @@ class FakeResponse:
 @dataclass(slots=True, kw_only=True)
 class FakeWeb:
     files: FakeVolume
-    flights: Downloader
     airports: bytes
     weather: bytes
     calls_before: list[tuple[tuple[VolumeAction, str], ...]] = field(
@@ -131,8 +130,6 @@ class FakeWeb:
         self.calls_before.append(tuple(self.files.calls))
         for path in self.files.rival_paths:
             self.files.add_file(path, EMPTY_STATE)
-        if url.endswith(".zip"):
-            return FakeResponse(content=self.flights.fetch(url))
         if url.endswith("airports.csv"):
             return FakeResponse(content=self.airports)
         return FakeResponse(content=self.weather)
@@ -176,8 +173,11 @@ def raw_uploads(files: FakeVolume) -> list[str]:
 
 
 @pytest.fixture
-def workspace(monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
+def workspace(
+    monkeypatch: pytest.MonkeyPatch, shared_folder: SharedFolder
+) -> FakeWorkspace:
     fake = FakeWorkspace()
+    shared_folder.copy_to_volume(fake.files)
     monkeypatch.setenv("DATABRICKS_HOST", HOST)
     monkeypatch.setenv("DATABRICKS_PIPELINE_JOB_ID", "77")
     monkeypatch.setattr(databricks.sdk, "WorkspaceClient", fake.connect)
@@ -193,13 +193,11 @@ def stored_state(workspace: FakeWorkspace) -> None:
 def web(
     monkeypatch: pytest.MonkeyPatch,
     workspace: FakeWorkspace,
-    bts_downloader: Downloader,
     airport_downloader: Downloader,
     weather_downloader: Downloader,
 ) -> FakeWeb:
     fake = FakeWeb(
         files=workspace.files,
-        flights=bts_downloader,
         airports=airport_downloader.fetch("source"),
         weather=weather_downloader.fetch("source"),
     )

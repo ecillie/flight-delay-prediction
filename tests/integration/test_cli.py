@@ -3,9 +3,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
+import databricks.sdk
 import pytest
 import requests
-from conftest import read_report
+from conftest import FakeStateClient, SharedFolder, read_report
 
 from flightdelay.cli import main
 from flightdelay.ingestion.airports.services import collect_airports
@@ -34,15 +35,12 @@ class FakeResponse:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class FakeWeb:
-    flights: Downloader
     airports: bytes
     weather: bytes
     requested: list[str] = field(default_factory=list)
 
     def get(self, url: str, **options: object) -> FakeResponse:
         self.requested.append(url)
-        if url.endswith(".zip"):
-            return FakeResponse(content=self.flights.fetch(url))
         if url.endswith("airports.csv"):
             return FakeResponse(content=self.airports)
         return FakeResponse(content=self.weather)
@@ -82,12 +80,10 @@ def summarize_stored(store: Store, partition: Partition, rows: int) -> Outcome:
 @pytest.fixture(autouse=True)
 def web(
     monkeypatch: pytest.MonkeyPatch,
-    bts_downloader: Downloader,
     airport_downloader: Downloader,
     weather_downloader: Downloader,
 ) -> FakeWeb:
     fake = FakeWeb(
-        flights=bts_downloader,
         airports=airport_downloader.fetch("source"),
         weather=weather_downloader.fetch("source"),
     )
@@ -106,26 +102,56 @@ def stored_airports(published_flights: Store, airport_downloader: Downloader) ->
     return published_flights
 
 
+@dataclass(slots=True, kw_only=True, frozen=True)
+class FakeWorkspace:
+    files: FakeStateClient = field(default_factory=FakeStateClient)
+
+    def connect(self) -> Self:
+        return self
+
+
 class TestCollectFlights:
     ARGUMENTS = ("collect-flights", "--year", "2023", "--month", "1")
 
+    @pytest.fixture
+    def arguments(self, shared_folder: SharedFolder) -> tuple[str, ...]:
+        return (*self.ARGUMENTS, "--shared-root", str(shared_folder.root))
+
     def test_prints_the_collected_partition(
-        self, store: Store, command_line: CommandLine
+        self,
+        store: Store,
+        command_line: CommandLine,
+        web: FakeWeb,
+        arguments: tuple[str, ...],
+    ) -> None:
+        outcome = command_line.run(*arguments)
+        assert outcome == summarize_stored(store, FLIGHTS, 3)
+        assert web.requested == []
+
+    def test_reads_again_only_when_forced(
+        self, command_line: CommandLine, arguments: tuple[str, ...]
+    ) -> None:
+        first = command_line.run(*arguments)
+        assert command_line.run(*arguments) == first
+        forced = command_line.run(*arguments, "--force")
+        assert forced.printed["generation"] != first.printed["generation"]
+
+    @pytest.fixture
+    def volume(
+        self, monkeypatch: pytest.MonkeyPatch, shared_folder: SharedFolder
+    ) -> FakeWorkspace:
+        workspace = FakeWorkspace()
+        shared_folder.copy_to_volume(workspace.files)
+        monkeypatch.setattr(databricks.sdk, "WorkspaceClient", workspace.connect)
+        return workspace
+
+    @pytest.mark.usefixtures("volume")
+    def test_reads_the_volume_without_a_folder(
+        self, store: Store, command_line: CommandLine, web: FakeWeb
     ) -> None:
         outcome = command_line.run(*self.ARGUMENTS)
         assert outcome == summarize_stored(store, FLIGHTS, 3)
-
-    def test_downloads_again_only_when_forced(
-        self, command_line: CommandLine, web: FakeWeb
-    ) -> None:
-        first = command_line.run(*self.ARGUMENTS)
-        web.requested.clear()
-        repeated = command_line.run(*self.ARGUMENTS)
-        assert repeated == first
         assert web.requested == []
-        forced = command_line.run(*self.ARGUMENTS, "--force")
-        assert forced.printed["generation"] != first.printed["generation"]
-        assert len(web.requested) == 2
 
 
 class TestCollectAirports:

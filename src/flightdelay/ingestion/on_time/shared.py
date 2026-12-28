@@ -1,6 +1,7 @@
 """Read one month of the shared On-Time files without changing them."""
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol, runtime_checkable
@@ -15,6 +16,7 @@ from flightdelay.databricks.services import (
     list_entries,
     translate_failures,
 )
+from flightdelay.databricks.settings import create_client
 from flightdelay.storage.domain import Partition
 from flightdelay.storage.errors import DataValidationError
 from flightdelay.storage.policy import find_partition_violation
@@ -61,6 +63,7 @@ class PeriodRecord(BaseModel):
 class SharedMonth:
     table: pa.Table
     record: PeriodRecord
+    path: str
 
 
 @runtime_checkable
@@ -156,4 +159,25 @@ def read_shared_month(
             raise reject_month(partition.key, f"{settings.data_name} is absent")
         data_path = files.fetch(f"{folder}/{settings.data_name}", Path(staging))
         table = read_table(data_path, record)
-    return SharedMonth(table=table, record=record)
+    return SharedMonth(
+        table=table, record=record, path=f"{folder}/{settings.data_name}"
+    )
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
+class SharedSource:
+    files: SharedFiles
+    options: SharedOptions = field(default_factory=SharedOptions)
+
+    def read_month(self, partition: Partition) -> SharedMonth:
+        return read_shared_month(self.files, partition, self.options)
+
+
+type SharedOpener = Callable[[], SharedSource]
+
+
+def open_shared_source(shared_root: Path | None) -> SharedSource:
+    if shared_root is None:
+        return SharedSource(files=VolumeFiles(client=create_client().files))
+    options = SharedOptions(root=str(shared_root))
+    return SharedSource(files=FolderFiles(), options=options)

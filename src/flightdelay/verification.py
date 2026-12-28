@@ -9,6 +9,7 @@ from collections.abc import Generator, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 
@@ -17,14 +18,15 @@ import pandas.testing as pdt
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from flightdelay.ingestion.common.domain import RequestParams
 from flightdelay.ingestion.common.transforms import frame_pairs
+from flightdelay.ingestion.on_time.carriers import CarrierOptions
 from flightdelay.ingestion.on_time.services import collect_flights
-from flightdelay.ingestion.on_time.transforms import (
-    JoinOptions,
-    flight_csv_frames,
-    prepare_flight_pair,
+from flightdelay.ingestion.on_time.shared import (
+    PeriodRecord,
+    SharedOptions,
+    open_shared_source,
 )
+from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.storage.analytics import (
     audit_store,
     compact_weather,
@@ -38,6 +40,7 @@ from flightdelay.storage.schemas import (
     get_schemas,
 )
 from flightdelay.storage.store import Store, create_store
+from flightdelay.storage.util import file_hash
 
 
 class ExitCode(IntEnum):
@@ -53,31 +56,33 @@ class VerificationOptions:
     repeats: int = 3
 
 
-@dataclass(slots=True, kw_only=True, frozen=True)
-class RecordedDownload:
-    reporting: bytes
-    marketing: bytes
-
-    def fetch(self, url: str, params: RequestParams | None = None) -> bytes:
-        return self.marketing if "Marketing_Carrier" in url else self.reporting
-
-
-def create_marketing_payload(reporting: bytes) -> bytes:
-    options = JoinOptions()
-    month = pd.concat(
-        flight_csv_frames(reporting, StorageOptions().batch_rows), ignore_index=True
+def publish_shared_sample(sample: pa.Table, root: Path, partition: Partition) -> None:
+    sources = {source: target for target, source in CarrierOptions().filled_columns}
+    columns = {}
+    for field in flight_source_schema(marketing=True):
+        name = sources.get(field.name, field.name)
+        columns[field.name] = (
+            sample.column(name).cast(field.type)
+            if name in sample.column_names
+            else pa.nulls(sample.num_rows, field.type)
+        )
+    options = SharedOptions(root=str(root))
+    folder = Path(options.months_path).joinpath(
+        f"year={partition.year}", f"month={partition.month:02d}"
     )
-    renames = dict(zip(options.reporting_keys, options.marketing_keys, strict=True))
-    marketing = (
-        month[list(options.reporting_keys)]
-        .rename(columns=renames)
-        .drop_duplicates()
-        .reindex(columns=flight_source_schema(marketing=True).names)
+    folder.mkdir(parents=True)
+    data = folder.joinpath(options.data_name)
+    pq.write_table(pa.table(columns, schema=flight_source_schema(marketing=True)), data)
+    record = PeriodRecord(
+        period=partition.key,
+        file=options.data_name,
+        rows=sample.num_rows,
+        sha256=file_hash(data),
+        url="verification-sample",
+        downloaded_at="",
+        source_sha256="",
     )
-    output = BytesIO()
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("flights.csv", marketing.to_csv(index=False))
-    return output.getvalue()
+    folder.joinpath(options.record_name).write_text(record.model_dump_json())
 
 
 def model_query(
@@ -138,15 +143,12 @@ def sqlite_pipeline(payload: bytes, path: Path) -> tuple[float, pd.DataFrame]:
         return time.perf_counter() - started, result
 
 
-def parquet_pipeline(payload: bytes, root: Path) -> tuple[float, pd.DataFrame]:
+def parquet_pipeline(shared: Path, root: Path) -> tuple[float, pd.DataFrame]:
     store = create_store(StorageOptions(root=root))
-    download = RecordedDownload(
-        reporting=payload, marketing=create_marketing_payload(payload)
-    )
     started = time.perf_counter()
     collect_flights(
         store,
-        download,
+        partial(open_shared_source, shared),
         Partition(dataset=Dataset.FLIGHTS, year=2023, month=1),
     )
     with closing(open_analytics(store)) as connection:
@@ -162,7 +164,9 @@ def measure_pipeline(
         return sqlite_pipeline(
             payload, scratch.joinpath(f"baseline-{repetition}.sqlite")
         )
-    return parquet_pipeline(payload, scratch.joinpath(f"pipeline-{repetition}"))
+    return parquet_pipeline(
+        scratch.joinpath("shared"), scratch.joinpath(f"pipeline-{repetition}")
+    )
 
 
 def verify_pipeline_timings(
@@ -173,9 +177,13 @@ def verify_pipeline_timings(
             options.pilot.joinpath("raw_ontime_flights.parquet")
         ).iter_batches(batch_size=options.sample_rows)
     )
-    native = (
-        pa.Table.from_batches([sample]).select(flight_source_schema().names).to_pandas()
+    reporting = pa.Table.from_batches([sample]).select(flight_source_schema().names)
+    publish_shared_sample(
+        reporting,
+        scratch.joinpath("shared"),
+        Partition(dataset=Dataset.FLIGHTS, year=2023, month=1),
     )
+    native = reporting.to_pandas()
     output = BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("flights.csv", native.to_csv(index=False))

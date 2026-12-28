@@ -87,6 +87,7 @@ class FakeClient:
     contents: dict[str, bytes] = field(default_factory=dict)
     changes: list[str] = field(default_factory=list)
     failure: Exception | None = None
+    download_failure: Exception | None = None
 
     def list_directory_contents(self, directory_path: str) -> list[DirectoryEntry]:
         if self.failure is not None:
@@ -105,6 +106,8 @@ class FakeClient:
         ]
 
     def download_to(self, file_path: str, destination: str) -> None:
+        if self.download_failure is not None:
+            raise self.download_failure
         if file_path not in self.contents:
             raise NotFound("no file")
         Path(destination).write_bytes(self.contents[file_path])
@@ -189,6 +192,12 @@ class TestAbsence:
     def test_missing_volume(self) -> None:
         with pytest.raises(SharedFilesMissingError):
             read_shared_month(VolumeFiles(client=FakeClient()), PUBLISHED)
+
+    def test_failed_download_is_a_volume_error(self, client: FakeClient) -> None:
+        client.download_failure = PermissionDenied("denied")
+
+        with pytest.raises(VolumeRequestError):
+            read_shared_month(VolumeFiles(client=client), PUBLISHED)
 
     def test_refused_listing_is_not_an_absence(self, client: FakeClient) -> None:
         client.failure = PermissionDenied("denied")
