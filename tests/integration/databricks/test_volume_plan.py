@@ -72,7 +72,11 @@ class TestWantedFiles:
 
         wanted = list_wanted_files(published_store)
 
-        records = published_store.manifest.records()
+        records = [
+            record
+            for record in published_store.manifest.records()
+            if record.dataset != Dataset.FLIGHTS
+        ]
         assert sorted(file.volume_path for file in wanted) == sorted(
             raw_volume_path(record) for record in records
         )
@@ -105,12 +109,13 @@ class TestWantedFiles:
             for record in published_store.manifest.records(Dataset.WEATHER)
         ]
 
+    @pytest.mark.parametrize("dataset", [Dataset.WEATHER, Dataset.AIRPORTS])
     @pytest.mark.parametrize("layer", ["raw", "cleaned"])
     @pytest.mark.parametrize("damage", ["missing", "modified"])
     def test_damaged_local_file_is_refused(
-        self, published_store: Store, layer: str, damage: str
+        self, published_store: Store, dataset: Dataset, layer: str, damage: str
     ) -> None:
-        record = published_store.manifest.records(Dataset.FLIGHTS)[0]
+        record = published_store.manifest.records(dataset)[0]
         info = record.raw if layer == "raw" else record.cleaned
         path = published_store.resolve(info.relative_path)
         if damage == "missing":
@@ -123,7 +128,7 @@ class TestWantedFiles:
 
 
 class TestVolumePlan:
-    flight_extra = "flights/year=2023/month=01/old.parquet"
+    deletable_path = "airports/old.parquet"
 
     @pytest.fixture
     def wanted(self, published_store: Store) -> tuple[WantedFile, ...]:
@@ -156,7 +161,6 @@ class TestVolumePlan:
     @pytest.mark.parametrize(
         "path",
         [
-            pytest.param(flight_extra, id="flight-month"),
             pytest.param("weather/year=2023/compacted/old.parquet", id="compacted"),
             pytest.param("weather/year=2023/airport=ORD/old.parquet", id="airport"),
             pytest.param("airports/old.parquet", id="airport-list"),
@@ -175,11 +179,6 @@ class TestVolumePlan:
         ("path", "reason"),
         [
             pytest.param(
-                "flights/year=2023/month=02/old.parquet",
-                BlockerReason.PARTITION_NOT_IN_STORE,
-                id="flight-month",
-            ),
-            pytest.param(
                 "weather/year=2022/compacted/old.parquet",
                 BlockerReason.PARTITION_NOT_IN_STORE,
                 id="weather-year",
@@ -189,9 +188,9 @@ class TestVolumePlan:
                 for path in (
                     "stray.parquet",
                     "other/old.parquet",
-                    "flights/old.parquet",
-                    "flights/year=2023/month=1/old.parquet",
-                    "flights/year=2023/month=13/old.parquet",
+                    "weather/old.parquet",
+                    "weather/year=23/compacted/old.parquet",
+                    "weather/year=2023/airport=ORDX/old.parquet",
                     "weather/year=2023/old.parquet",
                     "airports/nested/old.parquet",
                     "airports/notes.csv",
@@ -202,7 +201,7 @@ class TestVolumePlan:
     def test_blocker_withholds_every_change(
         self, wanted: tuple[WantedFile, ...], path: str, reason: BlockerReason
     ) -> None:
-        deletable = RemoteFile(path=self.flight_extra, size_bytes=1)
+        deletable = RemoteFile(path=self.deletable_path, size_bytes=1)
         blocking = RemoteFile(path=path, size_bytes=1)
 
         plan = plan_volume_changes(wanted, (deletable, blocking))

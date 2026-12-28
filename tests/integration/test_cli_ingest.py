@@ -46,7 +46,7 @@ NOTEBOOKS = (
     "02_silver_transformations",
     "03_gold_feature_engineering",
 )
-STORE_FILES = 3
+STORE_FILES = 2
 FIRST_STATE = f"{StateOptions().manifests_path}/00000001.json"
 EMPTY_STATE = b'{"schema_version": 1, "records": []}'
 UPLOAD_OFF = "neither DATABRICKS_HOST nor DATABRICKS_CONFIG_PROFILE is set"
@@ -354,7 +354,7 @@ class TestDatabricksSteps:
 
     @pytest.fixture
     def damaged_web(self, monkeypatch: pytest.MonkeyPatch, web: FakeWeb) -> None:
-        damaged = replace(web, airports=b"not,airports\n1,2\n")
+        damaged = replace(web, weather=b"not weather")
         monkeypatch.setattr(requests.Session, "get", damaged.get)
 
     def test_uploads_the_store_and_starts_the_job(
@@ -369,6 +369,7 @@ class TestDatabricksSteps:
             "job": STARTED,
         }
         assert len(workspace.files.raw_paths) == STORE_FILES
+        assert [path for path in workspace.files.raw_paths if "/flights/" in path] == []
         assert workspace.jobs.started == [JOB_ID]
 
     def test_both_commands_report_and_start_when_nothing_is_new(
