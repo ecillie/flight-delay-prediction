@@ -43,6 +43,12 @@ class Stored:
         )
 
     @property
+    def kept_records(self) -> tuple[PartitionRecord, ...]:
+        return tuple(
+            record for record in self.records if record.dataset != Dataset.FLIGHTS
+        )
+
+    @property
     def paths(self) -> list[str]:
         return [get_state_path(info, StateOptions()) for info in self.files]
 
@@ -97,12 +103,31 @@ class TestRestore:
         result = restore_state(target_store, stored.client)
         restored = replace(target_store, remote=result.remote)
 
-        assert result.version == StateVersion(number=1, records=stored.records)
-        assert restored.is_complete(flight_partition)
+        assert result.version == StateVersion(number=1, records=stored.kept_records)
+        assert not restored.is_complete(flight_partition)
         assert restored.is_complete(weather_partition)
-        assert restored.manifest.records() == stored.records
+        assert restored.manifest.records() == stored.kept_records
         assert stored.downloaded_data == []
         assert list_files(restored.options.root.joinpath("raw")) == set()
+
+    @pytest.fixture
+    def flights_gone(self, stored: Stored) -> None:
+        for path in stored.paths:
+            if "/flights/" in path:
+                del stored.client.contents[path]
+
+    @pytest.mark.usefixtures("flights_gone")
+    def test_listed_flights_are_neither_adopted_nor_downloaded(
+        self, stored: Stored, target_store: Store, flight_partition: Partition
+    ) -> None:
+        result = restore_state(target_store, stored.client)
+
+        result.remote.fetch(result.version.records)
+
+        assert target_store.manifest.get(flight_partition) is None
+        assert stored.downloaded_data == [
+            path for path in stored.paths if "/weather/" in path
+        ]
 
     def test_fetch_downloads_only_the_requested_partition_once(
         self, stored: Stored, target_store: Store
@@ -249,7 +274,11 @@ class TestMerge:
 
         restore_state(target_store, stored.client)
 
-        assert target_store.manifest.records() == (*stored.records, local_weather)
-        assert target_store.manifest.get(flight_partition) != local_flights
+        assert target_store.manifest.records() == (
+            local_flights,
+            *stored.kept_records,
+            local_weather,
+        )
+        assert target_store.manifest.get(flight_partition) == local_flights
         assert len(local_files) == 4
         assert all(path.is_file() for path in local_files)
