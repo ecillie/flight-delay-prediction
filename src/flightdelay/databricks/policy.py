@@ -22,10 +22,6 @@ def find_partition(path: str, options: VolumeOptions) -> Partition | None:
     year = r"year=(?P<year>[0-9]{4})"
     name = r"[^/]+\.parquet"
     layouts = {
-        Dataset.FLIGHTS: (
-            rf"{re.escape(options.flights_folder)}/{year}/"
-            rf"month=(?P<month>0[1-9]|1[0-2])/{name}"
-        ),
         Dataset.WEATHER_YEAR: (
             rf"{re.escape(options.weather_folder)}/{year}/"
             rf"(?:compacted|airport=[A-Z0-9]{{3}})/{name}"
@@ -34,12 +30,10 @@ def find_partition(path: str, options: VolumeOptions) -> Partition | None:
     }
     for dataset, layout in layouts.items():
         if found := re.fullmatch(layout, path):
-            fields = found.groupdict()
-            year_value, month = fields.get("year"), fields.get("month")
+            year_value = found.groupdict().get("year")
             return Partition(
                 dataset=dataset,
                 year=None if year_value is None else int(year_value),
-                month=None if month is None else int(month),
             )
     return None
 
@@ -61,7 +55,7 @@ def get_wanted_file(store: Store, record: PartitionRecord) -> WantedFile:
 def list_wanted_files(store: Store) -> tuple[WantedFile, ...]:
     return tuple(
         get_wanted_file(store, record)
-        for dataset in (Dataset.FLIGHTS, Dataset.WEATHER, Dataset.AIRPORTS)
+        for dataset in (Dataset.WEATHER, Dataset.AIRPORTS)
         for record in committed_records(store, dataset)
     )
 

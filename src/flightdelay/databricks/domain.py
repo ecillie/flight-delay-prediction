@@ -6,7 +6,6 @@ from pathlib import Path
 @dataclass(slots=True, kw_only=True, frozen=True)
 class VolumeOptions:
     root: str = "/Volumes/workspace/default/raw_data"
-    flights_folder: str = "flights"
     weather_folder: str = "weather"
     airports_folder: str = "airports"
 
