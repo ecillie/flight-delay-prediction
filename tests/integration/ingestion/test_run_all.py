@@ -146,6 +146,21 @@ class TestCollection:
         report = collection.run(replace(options, sources=(source,)))
         assert report == RunReport(already_complete=labels)
 
+    def test_skipped_source_is_reported_without_opening_the_shared_files(
+        self,
+        store: Store,
+        downloader: SourceDownloader,
+        options: CollectionOptions,
+    ) -> None:
+        collection = Collection(
+            store=store, downloader=downloader, open_source=refuse_shared_source
+        )
+        report = collection.run(
+            replace(options, sources=(Source.FLIGHTS,), skipped=(Source.FLIGHTS,))
+        )
+        assert report == RunReport(skipped=("flights",))
+        assert store.manifest.records() == ()
+
     @pytest.fixture
     def damaged_airports(self, downloader: SourceDownloader) -> SourceDownloader:
         payloads = downloader.payloads | {Source.AIRPORTS: b"not,airports\n1,2\n"}

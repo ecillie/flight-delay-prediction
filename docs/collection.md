@@ -11,8 +11,8 @@ uv run flightdelay ingest
 uv run flightdelay audit
 ```
 
-`collect-flights` and `ingest` do not download flights from BTS. They read one
-month of the shared BTS marketing-carrier file from
+`collect-flights` and `ingest` do not download flights from BTS. To collect
+flights, they read one month of the shared BTS marketing-carrier file from
 `on_time/year=YYYY/month=MM/` (`data.parquet` and `record.json`), by default in
 the Databricks volume `/Volumes/workspace/raw/bts`, through the Databricks
 login. `--shared-root PATH` reads the same layout from a local or mounted folder
@@ -28,6 +28,10 @@ uv run flightdelay ingest --shared-root PATH
 destinations in the published shared months, and `ingest` also takes the current
 year's weather end date from them. A run needs access to the shared months even
 when nothing is new.
+
+With the Databricks upload on (see [Automation](automation.md#upload-and-job)),
+`ingest` does not collect flights and reports them as skipped. `collect-flights`
+still collects them.
 
 `Reporting_Airline`, `DOT_ID_Reporting_Airline`, `IATA_CODE_Reporting_Airline`
 and `Flight_Number_Reporting_Airline` are filled from the operating-carrier

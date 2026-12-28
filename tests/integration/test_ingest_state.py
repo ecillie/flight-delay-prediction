@@ -42,14 +42,12 @@ FIRST = f"{MANIFESTS}/00000001.json"
 SECOND = f"{MANIFESTS}/00000002.json"
 EMPTY_STATE = b'{"schema_version": 1, "records": []}'
 JANUARY = ("--from", "2023-01", "--until", "2023-01")
-COLLECTED = [
-    "flights/2023-01",
+SAVED = [
     "airports/current",
     "weather/2023/ATL",
     "weather/2023/JFK",
     "weather_year/2023",
 ]
-SAVED = COLLECTED[1:]
 
 
 @dataclass(slots=True, kw_only=True)
@@ -219,7 +217,7 @@ def local_partitions(ingest: Ingest, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def failing_flights(monkeypatch: pytest.MonkeyPatch, web: FakeWeb) -> None:
+def failing_airports(web: FakeWeb) -> None:
     web.airports = b"not,airports\n1,2\n"
 
 
@@ -269,6 +267,7 @@ class TestConfiguredRun:
             "upload": "done",
             "job": "done",
         }
+        assert outcome.printed["skipped"] == ["flights"]
         assert version is not None
         assert version.number == 1
         assert [
@@ -291,6 +290,21 @@ class TestConfiguredRun:
         assert version is not None
         assert [record.partition_key for record in version.records] == ["current"]
 
+    @pytest.mark.usefixtures("stored_state", "failing_airports")
+    def test_failed_airports_collection_holds_back_the_job(
+        self, ingest: Ingest, workspace: FakeWorkspace
+    ) -> None:
+        outcome = ingest()
+        failed = outcome.printed["failed"]
+        assert outcome.code == 1
+        assert isinstance(failed, list)
+        assert [failure["label"] for failure in failed] == [
+            "airports/current",
+            "weather",
+        ]
+        assert outcome.part("databricks", "job")["status"] == "held_back"
+        assert workspace.jobs.started == []
+
 
 class TestNothingKeptLocally:
     @pytest.mark.usefixtures("stored_state")
@@ -312,10 +326,33 @@ class TestNothingKeptLocally:
 
         fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
         assert outcome.code == 0
-        assert outcome.printed["collected"] == ["flights/2023-01"]
+        assert outcome.printed["collected"] == []
+        assert outcome.printed["skipped"] == ["flights"]
         assert web.calls_before == []
         assert [path for path in fetched if "/flights/" in path] == []
         assert [path for path in fetched if "/weather/" in path] == []
+
+    @pytest.mark.usefixtures("stored_state")
+    def test_flights_alone_downloads_no_shared_files(
+        self, ingest: Ingest, workspace: FakeWorkspace, web: FakeWeb
+    ) -> None:
+        outcome = ingest("--source", "flights")
+        fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
+        assert outcome.code == 0
+        assert outcome.printed["skipped"] == ["flights"]
+        assert outcome.printed["collected"] == []
+        assert web.calls_before == []
+        assert [path for path in fetched if "/raw/bts/" in path] == []
+
+    def test_first_copy_of_flights_alone_downloads_no_shared_files(
+        self, ingest: Ingest, workspace: FakeWorkspace, local_partitions: None
+    ) -> None:
+        workspace.files.calls.clear()
+        outcome = ingest("--first-copy", "--source", "flights")
+        fetched = workspace.files.called_paths(VolumeAction.DOWNLOAD)
+        assert outcome.code == 0
+        assert outcome.printed["skipped"] == ["flights"]
+        assert [path for path in fetched if "/raw/bts/" in path] == []
 
 
 class TestStoppedBeforeCollecting:
@@ -403,7 +440,7 @@ class TestFailedSave:
         workspace.files.rival_paths.append(SECOND)
         outcome = ingest()
         assert outcome.code == 1
-        assert outcome.printed["collected"] == COLLECTED
+        assert outcome.printed["collected"] == SAVED
         assert outcome.statuses() == {
             "restore": "done",
             "save": "failed",
