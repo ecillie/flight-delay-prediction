@@ -20,8 +20,14 @@ instead:
 
 ```sh
 uv run flightdelay collect-flights --year 2024 --month 8 --shared-root PATH
+uv run flightdelay collect-airports --shared-root PATH
 uv run flightdelay ingest --shared-root PATH
 ```
+
+`collect-airports` and `ingest` take the airport codes from the origins and
+destinations in the published shared months, and `ingest` also takes the current
+year's weather end date from them. A run needs access to the shared months even
+when nothing is new.
 
 `Reporting_Airline`, `DOT_ID_Reporting_Airline`, `IATA_CODE_Reporting_Airline`
 and `Flight_Number_Reporting_Airline` are filled from the operating-carrier
@@ -48,17 +54,17 @@ bounded timeout and do not wait indefinitely on rate limits. Use `--root PATH`
 for a separate dataset.
 
 `uv run flightdelay ingest` collects the current year's
-weather through the last day of the latest stored flight month, and skips the
-current year when no flight month is stored for it. Later runs extend that
-partial year by fetching only the new days; a changed UTC offset refetches it
-from January 1. Ended years are completed through December 31.
+weather through the last day of the latest published shared month of that year,
+and skips the current year when no month of it is published. Later runs extend
+that partial year by fetching only the new days; a changed UTC offset refetches
+it from January 1. Ended years are completed through December 31.
 
 If restoring the original 2023–2025 SQLite snapshot, use the historical converter; do not
 redownload it to populate Parquet. Conversion preserves the original sample IDs,
 and notebook cutover follows parity validation. The examples above illustrate
-the collection interface, not commands to run as part of setup. Airport and
-weather collection require committed Parquet flight/reference data first; they
-do not silently fall back to SQLite.
+the collection interface, not commands to run as part of setup. Airport
+collection requires published shared months, and weather collection requires
+committed Parquet airport data first; they do not silently fall back to SQLite.
 
 Each collection command accepts only its own options, given after the command
 name; see `uv run flightdelay COMMAND --help`. For example:

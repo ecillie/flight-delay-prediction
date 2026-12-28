@@ -1,21 +1,21 @@
 import json
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+from shutil import rmtree
 
 import pandas as pd
-import pyarrow as pa
 import pytest
 import requests
-from conftest import SharedFolder
+from conftest import SharedFolder, refuse_shared_source
 
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.common.domain import Downloader, RequestParams
 from flightdelay.ingestion.common.run import Failure, RunReport
-from flightdelay.ingestion.on_time.transforms import prepare_flight_pair
 from flightdelay.ingestion.weather.backfill import collect_missing_weather
 from flightdelay.ingestion.weather.services import collect_weather
 from flightdelay.storage.analytics import compact_weather
-from flightdelay.storage.domain import Dataset, Partition
+from flightdelay.storage.domain import BatchPair, Dataset, Partition
 from flightdelay.storage.errors import MissingDatasetError
 from flightdelay.storage.schemas import PartitionRecord
 from flightdelay.storage.store import Store
@@ -63,12 +63,12 @@ def read_source_keys(store: Store, year: int) -> set[str]:
 
 @pytest.fixture
 def airport_store(
-    published_flights: Store,
+    store: Store,
     airport_downloader: Downloader,
     shared_folder: SharedFolder,
 ) -> Store:
-    collect_airports(published_flights, airport_downloader, shared_folder.open)
-    return published_flights
+    collect_airports(store, airport_downloader, shared_folder.open)
+    return store
 
 
 @pytest.fixture
@@ -123,7 +123,9 @@ def interrupted_store(
 
 @pytest.fixture
 def complete_store(airport_store: Store, downloader: YearlyWeatherDownloader) -> Store:
-    collect_missing_weather(airport_store, downloader, (2023,), (), current_year=2026)
+    collect_missing_weather(
+        airport_store, downloader, refuse_shared_source, (2023,), (), current_year=2026
+    )
     downloader.requests.clear()
     downloader.periods.clear()
     return airport_store
@@ -145,7 +147,12 @@ class TestCollectMissingWeather:
         self, atl_store: Store, downloader: YearlyWeatherDownloader
     ) -> None:
         report = collect_missing_weather(
-            atl_store, downloader, (2023, 2024), (), current_year=2026
+            atl_store,
+            downloader,
+            refuse_shared_source,
+            (2023, 2024),
+            (),
+            current_year=2026,
         )
         assert downloader.requests == [
             (JFK_LATITUDE, 2023),
@@ -169,7 +176,12 @@ class TestCollectMissingWeather:
         atl_failing_downloader: YearlyWeatherDownloader,
     ) -> None:
         report = collect_missing_weather(
-            airport_store, atl_failing_downloader, (2023, 2024), (), current_year=2026
+            airport_store,
+            atl_failing_downloader,
+            refuse_shared_source,
+            (2023, 2024),
+            (),
+            current_year=2026,
         )
         assert report.failed == (
             Failure(label="weather/2023/ATL", reason="service unavailable"),
@@ -189,7 +201,12 @@ class TestCollectMissingWeather:
     ) -> None:
         before = read_yearly_record(stale_yearly_store, 2023)
         report = collect_missing_weather(
-            stale_yearly_store, jfk_failing_downloader, (2023,), (), current_year=2026
+            stale_yearly_store,
+            jfk_failing_downloader,
+            refuse_shared_source,
+            (2023,),
+            (),
+            current_year=2026,
         )
         assert report.has_failures
         assert read_yearly_record(stale_yearly_store, 2023) == before
@@ -198,7 +215,12 @@ class TestCollectMissingWeather:
         self, interrupted_store: Store, downloader: YearlyWeatherDownloader
     ) -> None:
         report = collect_missing_weather(
-            interrupted_store, downloader, (2023,), (), current_year=2026
+            interrupted_store,
+            downloader,
+            refuse_shared_source,
+            (2023,),
+            (),
+            current_year=2026,
         )
         assert downloader.requests == []
         assert report.collected == ("weather_year/2023",)
@@ -209,7 +231,12 @@ class TestCollectMissingWeather:
     ) -> None:
         before = read_yearly_record(complete_store, 2023)
         report = collect_missing_weather(
-            complete_store, downloader, (2023,), (), current_year=2026
+            complete_store,
+            downloader,
+            refuse_shared_source,
+            (2023,),
+            (),
+            current_year=2026,
         )
         assert downloader.requests == []
         assert report == RunReport(
@@ -225,7 +252,12 @@ class TestCollectMissingWeather:
         self, damaged_store: Store, downloader: YearlyWeatherDownloader
     ) -> None:
         report = collect_missing_weather(
-            damaged_store, downloader, (2023, 2024), (), current_year=2026
+            damaged_store,
+            downloader,
+            refuse_shared_source,
+            (2023, 2024),
+            (),
+            current_year=2026,
         )
         assert [failure.label for failure in report.failed] == ["weather_year/2023"]
         assert "checksum mismatch" in report.failed[0].reason
@@ -235,13 +267,14 @@ class TestCollectMissingWeather:
         ("years", "skipped_years", "current_year"),
         [
             pytest.param((), (2027,), 2026, id="future-year"),
-            pytest.param((2024,), (), 2024, id="current-year-without-flights"),
+            pytest.param((2024,), (), 2024, id="current-year-not-published"),
         ],
     )
     def test_skips_year_without_requests(
         self,
         airport_store: Store,
         downloader: YearlyWeatherDownloader,
+        shared_folder: SharedFolder,
         years: tuple[int, ...],
         skipped_years: tuple[int, ...],
         current_year: int,
@@ -249,6 +282,7 @@ class TestCollectMissingWeather:
         report = collect_missing_weather(
             airport_store,
             downloader,
+            shared_folder.open,
             years,
             skipped_years,
             current_year=current_year,
@@ -261,21 +295,51 @@ class TestCollectMissingWeather:
         self, store: Store, downloader: YearlyWeatherDownloader
     ) -> None:
         with pytest.raises(MissingDatasetError):
-            collect_missing_weather(store, downloader, (2023,), (), current_year=2026)
+            collect_missing_weather(
+                store, downloader, refuse_shared_source, (2023,), (), current_year=2026
+            )
 
 
 @pytest.fixture
-def march_store(airport_store: Store, flight_frame: pd.DataFrame) -> Store:
-    partition = Partition(dataset=Dataset.FLIGHTS, year=2023, month=3)
-    frame = flight_frame.assign(Month=3, FlightDate="2023-03-01")
-    pair = prepare_flight_pair(frame, partition, 1, pa.array([30, 40, 41], pa.int64()))
-    airport_store.publish(partition, (pair,), provenance={"source": "fixture"})
+def march_store(
+    airport_store: Store,
+    shared_folder: SharedFolder,
+    marketing_frame: pd.DataFrame,
+) -> Store:
+    shared_folder.publish(marketing_frame, month=3)
     return airport_store
 
 
 @pytest.fixture
-def partial_store(airport_store: Store, downloader: YearlyWeatherDownloader) -> Store:
-    collect_missing_weather(airport_store, downloader, (2023,), (), current_year=2023)
+def local_only_store(
+    airport_store: Store,
+    flight_partition: Partition,
+    flight_pair: BatchPair,
+    shared_folder: SharedFolder,
+    marketing_frame: pd.DataFrame,
+) -> Store:
+    airport_store.publish(
+        flight_partition, (flight_pair,), provenance={"source": "fixture"}
+    )
+    rmtree(Path(shared_folder.options.months_path).joinpath("year=2023"))
+    shared_folder.publish(marketing_frame, year=2024)
+    return airport_store
+
+
+@pytest.fixture
+def partial_store(
+    airport_store: Store,
+    downloader: YearlyWeatherDownloader,
+    shared_folder: SharedFolder,
+) -> Store:
+    collect_missing_weather(
+        airport_store,
+        downloader,
+        shared_folder.open,
+        (2023,),
+        (),
+        current_year=2023,
+    )
     downloader.requests.clear()
     downloader.periods.clear()
     return airport_store
@@ -296,17 +360,23 @@ class TestCollectCurrentYear:
             pytest.param("march_store", "2023-03-31", 2160, id="latest-month"),
         ],
     )
-    def test_collects_through_latest_flight_month(
+    def test_collects_through_latest_published_month(
         self,
         request: pytest.FixtureRequest,
         downloader: YearlyWeatherDownloader,
+        shared_folder: SharedFolder,
         store_name: str,
         last_day: str,
         hours: int,
     ) -> None:
         store = request.getfixturevalue(store_name)
         report = collect_missing_weather(
-            store, downloader, (2023,), (), current_year=2023
+            store,
+            downloader,
+            shared_folder.open,
+            (2023,),
+            (),
+            current_year=2023,
         )
         assert downloader.periods == [("2023-01-01", last_day)] * 2
         assert report == RunReport(
@@ -315,10 +385,18 @@ class TestCollectCurrentYear:
         assert len(read_yearly_hours(store)) == 2 * hours
 
     def test_second_run_requests_nothing(
-        self, partial_store: Store, downloader: YearlyWeatherDownloader
+        self,
+        partial_store: Store,
+        downloader: YearlyWeatherDownloader,
+        shared_folder: SharedFolder,
     ) -> None:
         report = collect_missing_weather(
-            partial_store, downloader, (2023,), (), current_year=2023
+            partial_store,
+            downloader,
+            shared_folder.open,
+            (2023,),
+            (),
+            current_year=2023,
         )
         assert downloader.requests == []
         assert report == RunReport(
@@ -329,11 +407,33 @@ class TestCollectCurrentYear:
             )
         )
 
+    def test_local_flights_do_not_publish_a_year(
+        self,
+        local_only_store: Store,
+        downloader: YearlyWeatherDownloader,
+        shared_folder: SharedFolder,
+    ) -> None:
+        report = collect_missing_weather(
+            local_only_store,
+            downloader,
+            shared_folder.open,
+            (2023,),
+            (),
+            current_year=2023,
+        )
+        assert downloader.requests == []
+        assert report == RunReport(skipped=("weather_year/2023",))
+
     def test_ended_year_finishes_partial_partitions(
         self, partial_store: Store, downloader: YearlyWeatherDownloader
     ) -> None:
         report = collect_missing_weather(
-            partial_store, downloader, (2023,), (), current_year=2024
+            partial_store,
+            downloader,
+            refuse_shared_source,
+            (2023,),
+            (),
+            current_year=2024,
         )
         hours = read_yearly_hours(partial_store)
         assert downloader.periods == [("2023-02-01", "2023-12-31")] * 2

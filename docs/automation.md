@@ -32,8 +32,9 @@ The service principal needs `USE CATALOG` on `workspace`, `USE SCHEMA` on
 `workspace.default`, `READ VOLUME` and `WRITE VOLUME` on
 `workspace.default.raw_data`, and `Can Manage Run` on the job. To read the
 shared flight files it also needs `USE SCHEMA` on `workspace.raw` and
-`READ VOLUME` on the volume `workspace.raw.bts`. A month the job has not stored
-yet fails without that access.
+`READ VOLUME` on the volume `workspace.raw.bts`. Airport codes and the current
+year's weather end date come from the shared months, so a run needs that access
+even when nothing is new.
 
 ## Upload and job
 

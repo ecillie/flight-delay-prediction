@@ -237,6 +237,24 @@ class TestCurrentYear:
         assert second == RunReport(already_complete=LABELS)
         assert january_downloader.requested == []
 
+    def test_missing_shared_folder_fails_weather(
+        self,
+        complete_store: Store,
+        downloader: SourceDownloader,
+        current_options: CollectionOptions,
+        tmp_path: Path,
+    ) -> None:
+        collection = Collection(
+            store=complete_store,
+            downloader=downloader,
+            open_source=SharedFolder(root=tmp_path.joinpath("absent")).open,
+        )
+        report = collection.run(replace(current_options, sources=(Source.WEATHER,)))
+        assert report.skipped == ()
+        assert [failure.label for failure in report.failed] == ["weather"]
+        assert report.failed[0].reason.startswith("SharedFilesMissingError")
+        assert downloader.requested == []
+
 
 class TestMain:
     @pytest.fixture(autouse=True)
