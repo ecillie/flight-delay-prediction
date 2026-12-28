@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
+from conftest import SharedFolder
 
 from flightdelay.ingestion.airports.services import collect_airports
 from flightdelay.ingestion.airports.transforms import prepare_airport_pair
@@ -44,9 +45,9 @@ def truncate_file(path: Path) -> None:
 class TestCollectors:
     @pytest.fixture
     def collected_flights(
-        self, store: Store, bts_downloader: Downloader, flight_partition: Partition
+        self, store: Store, shared_folder: SharedFolder, flight_partition: Partition
     ) -> Store:
-        collect_flights(store, bts_downloader, flight_partition)
+        collect_flights(store, shared_folder.open, flight_partition)
         return store
 
     @pytest.fixture

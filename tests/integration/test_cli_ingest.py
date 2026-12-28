@@ -8,7 +8,7 @@ from typing import Self
 import databricks.sdk
 import pytest
 import requests
-from conftest import read_report
+from conftest import SharedFolder, read_report
 from databricks.sdk.errors import NotFound, PermissionDenied
 from databricks.sdk.service.files import DirectoryEntry
 from databricks.sdk.service.jobs import (
@@ -69,15 +69,12 @@ class FakeResponse:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class FakeWeb:
-    flights: Downloader
     airports: bytes
     weather: bytes
     requested: list[str] = field(default_factory=list)
 
     def get(self, url: str, **options: object) -> FakeResponse:
         self.requested.append(url)
-        if url.endswith(".zip"):
-            return FakeResponse(content=self.flights.fetch(url))
         if url.endswith("airports.csv"):
             return FakeResponse(content=self.airports)
         return FakeResponse(content=self.weather)
@@ -92,6 +89,7 @@ class Outcome:
 @dataclass(slots=True, kw_only=True, frozen=True)
 class CommandLine:
     root: Path
+    shared: Path
     capsys: pytest.CaptureFixture[str]
 
     def run(
@@ -100,7 +98,8 @@ class CommandLine:
         prefix: Sequence[str],
         options: Sequence[str],
     ) -> Outcome:
-        code = entry([*prefix, "--root", str(self.root), *options])
+        shared = ["--shared-root", str(self.shared)]
+        code = entry([*prefix, "--root", str(self.root), *shared, *options])
         return Outcome(code=code, printed=read_report(self.capsys))
 
     def ingest(self, *options: str) -> Outcome:
@@ -259,12 +258,10 @@ def report_body(
 @pytest.fixture(autouse=True)
 def web(
     monkeypatch: pytest.MonkeyPatch,
-    bts_downloader: Downloader,
     airport_downloader: Downloader,
     weather_downloader: Downloader,
 ) -> FakeWeb:
     fake = FakeWeb(
-        flights=bts_downloader,
         airports=airport_downloader.fetch("source"),
         weather=weather_downloader.fetch("source"),
     )
@@ -273,13 +270,21 @@ def web(
 
 
 @pytest.fixture
-def command_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> CommandLine:
-    return CommandLine(root=tmp_path.joinpath("lake"), capsys=capsys)
+def command_line(
+    tmp_path: Path, shared_folder: SharedFolder, capsys: pytest.CaptureFixture[str]
+) -> CommandLine:
+    return CommandLine(
+        root=tmp_path.joinpath("lake"), shared=shared_folder.root, capsys=capsys
+    )
 
 
 @pytest.fixture
-def module_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> CommandLine:
-    return CommandLine(root=tmp_path.joinpath("module"), capsys=capsys)
+def module_line(
+    tmp_path: Path, shared_folder: SharedFolder, capsys: pytest.CaptureFixture[str]
+) -> CommandLine:
+    return CommandLine(
+        root=tmp_path.joinpath("module"), shared=shared_folder.root, capsys=capsys
+    )
 
 
 @pytest.fixture
@@ -302,6 +307,13 @@ class TestIngest:
     ) -> None:
         assert complete_lake.ingest() == report_complete(*LABELS)
         assert web.requested == []
+
+    def test_complete_run_needs_no_databricks_client(
+        self, complete_lake: CommandLine, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = main(["ingest", "--root", str(complete_lake.root), *JANUARY_ARGUMENTS])
+        assert code == 0
+        assert read_report(capsys) == report_complete(*LABELS).printed
 
     @pytest.mark.parametrize(
         ("source", "labels"),

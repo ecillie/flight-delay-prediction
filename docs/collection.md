@@ -11,24 +11,33 @@ uv run flightdelay ingest
 uv run flightdelay audit
 ```
 
-`collect-flights` downloads two BTS files for January 2018 onward. The
-reporting-carrier file supplies the rows. The marketing-carrier file supplies the
-marketing, operating, and code-share carrier fields. Rows are matched across the
-two files on flight date, origin, destination, scheduled departure, operating
-carrier, and flight number. Earlier months use the reporting-carrier file only.
-Collection still uses the existing `flights` storage, manifest, and
-`raw_ontime_flights` SQL view. The existing `flights.json` defines both source
-schemas. Fields absent from a source are null; reporting-carrier fields are not
-inferred from marketing or operating carrier codes.
+`collect-flights` and `ingest` do not download flights from BTS. They read one
+month of the shared BTS marketing-carrier file from
+`on_time/year=YYYY/month=MM/` (`data.parquet` and `record.json`), by default in
+the Databricks volume `/Volumes/workspace/raw/bts`, through the Databricks
+login. `--shared-root PATH` reads the same layout from a local or mounted folder
+instead:
 
-A month is rejected, with nothing published, if the marketing file cannot be
-downloaded or read, if a match key is duplicated in it, or if more than 1% of
-rows are unmatched. Otherwise, unmatched rows are kept with empty marketing
-columns, and the unmatched count is recorded in the manifest.
+```sh
+uv run flightdelay collect-flights --year 2024 --month 8 --shared-root PATH
+uv run flightdelay ingest --shared-root PATH
+```
 
-Completed historical batches are still skipped and retain their IDs. This change
-applies to future downloads; it does not backfill marketing fields into existing
-batches. `--force` can replace a downloaded batch, but migrated legacy-ID batches
+`Reporting_Airline`, `DOT_ID_Reporting_Airline`, `IATA_CODE_Reporting_Airline`
+and `Flight_Number_Reporting_Airline` are filled from the operating-carrier
+columns, only for airlines that filed as reporting carriers that year, and are
+empty on every other flight. No rows are dropped. The yearly airline table is in
+`src/flightdelay/ingestion/on_time/carriers.py`. A year that is not in the table,
+which includes every year before 2023, fails before anything is read.
+
+A month is rejected, with nothing published, if its checksum, row count, columns
+or types differ from what its record and `flights.json` say. A month with no
+record is reported as `not_published`. A missing shared folder or volume is a
+failure. The manifest records the BTS URL, both checksums, the download time and
+the shared path.
+
+Completed batches are still skipped and retain their IDs; existing batches are
+not reloaded. `--force` can replace a batch, but migrated legacy-ID batches
 remain protected from replacement.
 
 Omit `--airport` to collect a year for every airport with coordinates. Each
