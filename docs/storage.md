@@ -76,16 +76,17 @@ uv run --env-file .env python -m flightdelay.databricks.export
 ```
 
 The warehouse writes the table as compressed Parquet into the
-`workspace.gold.exports` volume, and the command downloads those files into
-`data/gold/flight_features/`. Read the folder as one table:
+`workspace.gold.exports` volume. The command downloads those files and joins
+them into `data/gold/flight_features.parquet`:
 
 ```python
 import pyarrow.parquet as pq
 
-table = pq.read_table("data/gold/flight_features", columns=["origin", "dest"])
+table = pq.read_table("data/gold/flight_features.parquet", columns=["origin", "dest"])
 ```
 
 Run the same command again to resume an interrupted download. It does nothing
-when your copy already matches the table. The previous copy stays until the new
-one is complete. `--table` picks another table, `--folder` another folder, and
-`--warehouse-id` a SQL warehouse when the workspace has more than one.
+when your copy already matches the table. The previous file stays until the new
+one is complete, so a refresh needs room for about three times its size.
+`--table` picks another table, `--folder` another folder, and `--warehouse-id` a
+SQL warehouse when the workspace has more than one.

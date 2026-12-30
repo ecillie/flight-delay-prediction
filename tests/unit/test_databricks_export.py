@@ -125,6 +125,7 @@ class TestExportTable:
     ) -> None:
         assert self.run(statements, options) == [0, 1, 2, 3]
         assert list(options.folder.iterdir()) == [options.target]
+        assert options.target.name == "flight_features.parquet"
 
     def test_unchanged_table_is_neither_written_nor_downloaded_again(
         self, statements: FakeStatements, options: ExportOptions
@@ -137,7 +138,7 @@ class TestExportTable:
         assert statements.writes == 1
         assert statements.files.downloads == []
 
-    def test_new_version_replaces_local_and_volume_files(
+    def test_new_version_replaces_the_file_and_the_volume_export(
         self, statements: FakeStatements, options: ExportOptions
     ) -> None:
         self.run(statements, options)
@@ -145,10 +146,8 @@ class TestExportTable:
 
         self.run(statements, options)
 
-        assert sorted(path.name for path in options.target.iterdir()) == [
-            "part-0-4.parquet",
-            "part-1-4.parquet",
-        ]
+        assert statements.writes == 2
+        assert list(options.folder.iterdir()) == [options.target]
         assert all("/v4-" in path for path in statements.files.contents)
 
     def test_interrupted_download_resumes(
@@ -165,19 +164,18 @@ class TestExportTable:
             "part-1-3.parquet"
         ]
 
-    def test_short_export_keeps_the_previous_table(
+    def test_short_export_keeps_the_previous_file(
         self, statements: FakeStatements, options: ExportOptions
     ) -> None:
         self.run(statements, options)
+        previous = options.target.read_bytes()
         statements.version, statements.rows = 4, 5
 
         with pytest.raises(RowCountError):
             self.run(statements, options)
 
-        assert sorted(path.name for path in options.target.iterdir()) == [
-            "part-0-3.parquet",
-            "part-1-3.parquet",
-        ]
+        assert options.target.read_bytes() == previous
+        assert list(options.folder.iterdir()) == [options.target]
 
     def test_failed_query_is_reported(
         self, statements: FakeStatements, options: ExportOptions

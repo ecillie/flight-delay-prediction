@@ -1,4 +1,4 @@
-"""Download a gold table as compressed Parquet files, only when run by hand."""
+"""Download a gold table into one Parquet file, only when run by hand."""
 
 import argparse
 import logging
@@ -35,6 +35,7 @@ from flightdelay.log import (
 logger = logging.getLogger("flightdelay.databricks.export")
 
 PENDING = (StatementState.PENDING, StatementState.RUNNING)
+VERSION_KEY = b"flightdelay.export"
 
 
 @runtime_checkable
@@ -79,7 +80,7 @@ class ExportOptions:
 
     @property
     def target(self) -> Path:
-        return self.folder.joinpath(self.name)
+        return self.folder.joinpath(f"{self.name}.parquet")
 
     @property
     def remote_folder(self) -> str:
@@ -194,10 +195,13 @@ def delete_tree(files: ExportFiles, path: str) -> None:
 
 
 def write_export(
-    warehouse: Warehouse, files: ExportFiles, options: ExportOptions
-) -> tuple[str, int, tuple[RemoteFile, ...]]:
+    warehouse: Warehouse,
+    files: ExportFiles,
+    options: ExportOptions,
+    version: int,
+    label: str,
+) -> tuple[int, tuple[RemoteFile, ...]]:
     table = options.table
-    version, label = find_version(warehouse, table)
     source = f"{table} VERSION AS OF {version}"
     count = run_statement(warehouse, f"SELECT COUNT(*) FROM {source}", table)
     remote = f"{options.remote_folder}/{label}"
@@ -217,19 +221,12 @@ def write_export(
         for entry in entries
         if (entry.path or "").endswith(".parquet")
     )
-    return label, int(count[0][0]), parts
+    return int(count[0][0]), parts
 
 
-def is_downloaded(file: RemoteFile, folders: tuple[Path, ...]) -> Path | None:
-    candidates = (folder.joinpath(file.name) for folder in folders)
-    return next(
-        (
-            path
-            for path in candidates
-            if path.is_file() and path.stat().st_size == file.size_bytes
-        ),
-        None,
-    )
+def is_downloaded(file: RemoteFile, folder: Path) -> bool:
+    path = folder.joinpath(file.name)
+    return path.is_file() and path.stat().st_size == file.size_bytes
 
 
 def download_file(files: ExportFiles, file: RemoteFile, staging: Path) -> None:
@@ -244,7 +241,7 @@ def download_parts(
     staging: Path,
     workers: int,
 ) -> None:
-    missing = tuple(file for file in parts if not is_downloaded(file, (staging,)))
+    missing = tuple(file for file in parts if not is_downloaded(file, staging))
     logger.info(
         "downloading %d of %d files, %.1f MB",
         len(missing),
@@ -256,6 +253,22 @@ def download_parts(
         for done, future in enumerate(as_completed(futures), start=1):
             future.result()
             logger.info("downloaded %d of %d files", done, len(missing))
+
+
+def holds_version(path: Path, label: str) -> bool:
+    if not path.is_file():
+        return False
+    metadata = pq.read_schema(path).metadata or {}
+    return metadata.get(VERSION_KEY) == label.encode()
+
+
+def merge_parts(parts: tuple[Path, ...], target: Path, label: str) -> None:
+    schema = pq.read_schema(parts[0]).with_metadata({VERSION_KEY: label.encode()})
+    with pq.ParquetWriter(target, schema, compression="zstd") as writer:
+        for part in parts:
+            with pq.ParquetFile(part) as source:
+                for index in range(source.num_row_groups):
+                    writer.write_table(source.read_row_group(index))
 
 
 def export_table(
@@ -271,30 +284,27 @@ def export_table(
         warehouse_id=warehouse_id,
         poll_seconds=options.poll_seconds,
     )
-    label, expected, parts = write_export(warehouse, files, options)
-    names = {file.name for file in parts}
-    held = tuple(options.target.glob("*.parquet"))
-    current = {path.name for path in held} == names and all(
-        is_downloaded(file, (options.target,)) for file in parts
-    )
-    if current and parts:
+    version, label = find_version(warehouse, options.table)
+    if holds_version(options.target, label):
         logger.info("%s is already up to date", options.target)
-        return expected
+        return pq.read_metadata(options.target).num_rows
+    expected, parts = write_export(warehouse, files, options, version, label)
     staging = options.folder.joinpath(f".{options.name}-{label}")
     for stale in options.folder.glob(f".{options.name}-*"):
         if stale != staging:
             shutil.rmtree(stale)
     staging.mkdir(parents=True, exist_ok=True)
     download_parts(files, parts, staging, options.workers)
-    written = sum(pq.read_metadata(staging.joinpath(name)).num_rows for name in names)
+    downloaded = tuple(sorted(staging.joinpath(file.name) for file in parts))
+    written = sum(pq.read_metadata(path).num_rows for path in downloaded)
     if written != expected or written == 0:
         shutil.rmtree(staging)
         raise RowCountError(expected=expected, written=written)
-    for leftover in staging.glob("*.partial"):
-        leftover.unlink()
-    if options.target.exists():
-        shutil.rmtree(options.target)
-    os.replace(staging, options.target)
+    logger.info("joining %d files into %s", len(downloaded), options.target)
+    merged = staging.joinpath("merged.partial")
+    merge_parts(downloaded, merged, label)
+    os.replace(merged, options.target)
+    shutil.rmtree(staging)
     for entry in list_entries(files, options.remote_folder):
         old = (entry.path or "").rstrip("/")
         if entry.is_directory and not old.endswith(f"/{label}"):
@@ -304,7 +314,7 @@ def export_table(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = LoggingParser(
-        description="Download a gold table as compressed Parquet files"
+        description="Download a gold table into one compressed Parquet file"
     )
     defaults = ExportOptions()
     parser.add_argument("--table", default=defaults.table)
